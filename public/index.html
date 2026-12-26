@@ -1,0 +1,1004 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Mürekkep — tamamen yerel Markdown vault'unuzla çalışan, Obsidian uyumlu not uygulaması.">
+  <meta name="theme-color" id="theme-color" content="#ffffff">
+  <title>Mürekkep · Yerel Markdown Notları</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=IBM+Plex+Mono:wght@400;500&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var r = document.documentElement;
+        var t = localStorage.getItem("murekkep-theme");
+        if (t) r.dataset.theme = t;
+        var w = parseInt(localStorage.getItem("murekkep-sidebar-width") || "", 10);
+        if (w >= 220 && w <= 440) r.style.setProperty("--sidebar-w", w + "px");
+        var bgRaw = localStorage.getItem("murekkep-bg-v1");
+        if (bgRaw) {
+          var bg = JSON.parse(bgRaw);
+          if (bg && (bg.kind === "file" || (bg.kind === "url" && bg.url))) {
+            var src = bg.kind === "file" ? ("/api/prefs/bg?v=" + (bg.version || 1)) : bg.url;
+            r.classList.add("has-custom-bg");
+            r.style.setProperty("--custom-bg-image", 'url("' + String(src).replace(/"/g, '\\"') + '")');
+            if (typeof bg.opacity === "number") r.style.setProperty("--bg-veil", (100 - bg.opacity) + "%");
+            if (typeof bg.blur === "number") r.style.setProperty("--bg-blur", bg.blur + "px");
+          }
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Tek inline SVG ikon seti (Lucide benzeri, 24×24, stroke 1.5) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></symbol>
+      <symbol id="icon-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="icon-check-square" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12.5 2 2 4-4.5"/></symbol>
+      <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="icon-chevron-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+      <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="icon-folder-plus" viewBox="0 0 24 24"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="icon-folder-open" viewBox="0 0 24 24"><path d="m2 10 3-3h11l4 4v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 10v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2H6.5L4 7"/></symbol>
+      <symbol id="icon-file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+      <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+      <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+      <symbol id="icon-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+      <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+      <symbol id="icon-link-2" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><path d="M8 12h8"/></symbol>
+      <symbol id="icon-external-link" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24"><path d="m6 4 14 8-14 8V4z"/></symbol>
+      <symbol id="icon-alert-triangle" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+      <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
+      <symbol id="icon-grip" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="5" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="icon-list" viewBox="0 0 24 24"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></symbol>
+      <symbol id="icon-list-ordered" viewBox="0 0 24 24"><path d="M10 6h11"/><path d="M10 12h11"/><path d="M10 18h11"/><path d="M4 6h1v4"/><path d="m4 10 2 2 2-2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
+      <symbol id="icon-quote" viewBox="0 0 24 24"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/></symbol>
+      <symbol id="icon-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+      <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="icon-heading" viewBox="0 0 24 24"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17 10.5h5"/><path d="M19.5 10.5V18"/></symbol>
+      <symbol id="icon-heading-1" viewBox="0 0 24 24"><path d="M3 12h7"/><path d="M3 18V6"/><path d="M10 18V6"/><path d="m16 11 3.5-1.5V18"/><path d="M14.5 11.5h6"/></symbol>
+      <symbol id="icon-heading-2" viewBox="0 0 24 24"><path d="M3 12h7"/><path d="M3 18V6"/><path d="M10 18V6"/><path d="M15 11h3.2a2.8 2.8 0 0 1 0 5.6H15"/><path d="M15 18h5.5"/></symbol>
+      <symbol id="icon-heading-3" viewBox="0 0 24 24"><path d="M3 12h7"/><path d="M3 18V6"/><path d="M10 18V6"/><path d="M15.5 10a2.6 2.6 0 0 1 2.4 4 2.6 2.6 0 0 1-2.4 4"/></symbol>
+      <symbol id="icon-type" viewBox="0 0 24 24"><path d="m4 7 1.5-3h13L20 7"/><path d="M12 4v16"/><path d="M9 20h6"/></symbol>
+      <symbol id="icon-youtube" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="icon-pen-tool" viewBox="0 0 24 24"><path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.586 7.586"/><circle cx="11" cy="11" r="2"/></symbol>
+      <symbol id="icon-book-open" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></symbol>
+      <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+      <symbol id="icon-edit" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
+      <symbol id="icon-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="icon-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></symbol>
+      <symbol id="icon-panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+      <symbol id="icon-paw" viewBox="0 0 24 24"><circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/></symbol>
+      <symbol id="icon-map" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="6" rx="1.5"/><path d="M10 6.5h4"/><path d="M6.5 10v4.5a3 3 0 0 0 3 3H14"/></symbol>
+      <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/></symbol>
+      <symbol id="icon-network" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="m8.3 7.1 7.3-.1"/><path d="m7.3 8.2 3.5 7.5"/><path d="m16.7 9.2-3.5 6.5"/></symbol>
+      <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--surface)"/><circle cx="15" cy="12" r="2" fill="var(--surface)"/><circle cx="11" cy="18" r="2" fill="var(--surface)"/></symbol>
+      <symbol id="icon-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><path d="M12 19v3"/><path d="M8 22h8"/></symbol>
+      <symbol id="icon-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/></symbol>
+      <symbol id="icon-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
+      <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="icon-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="icon-filter" viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+      <symbol id="icon-arrow-up-down" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></symbol>
+      <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+      <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="custom-bg-layer" id="custom-bg-layer" aria-hidden="true"></div>
+  <div class="app">
+    <!-- ---------------- Sol arşiv indeksi ---------------- -->
+    <aside class="sidebar" id="sidebar" aria-label="Notlar ve klasörler">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><use href="#icon-pen-tool"/></svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Mürekkep</span>
+          <span class="brand-sub mono">YEREL ARŞİV</span>
+        </span>
+      </div>
+
+      <label class="search-box">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-search"/></svg>
+        <input id="search-input" type="search" placeholder="Notlarda ara" aria-label="Notlarda ara" autocomplete="off">
+        <kbd class="mono" aria-hidden="true">Ctrl K</kbd>
+      </label>
+
+      <div class="sidebar-actions">
+        <button type="button" class="new-note-btn" id="new-note-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-plus"/></svg>
+          Yeni Not
+        </button>
+        <button type="button" class="icon-btn new-canvas-btn" id="graph-open-btn" aria-label="Not bağlantı haritası" title="Not bağlantı haritası">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-network"/></svg>
+        </button>
+        <button type="button" class="icon-btn new-folder-btn" id="new-folder-btn" aria-label="Yeni klasör oluştur" title="Yeni klasör oluştur">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-folder-plus"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-quickbar" id="sidebar-quickbar">
+        <button type="button" class="quick-pill" id="journal-today-btn" title="Bugünün günlüğünü aç">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-calendar"/></svg>
+          <span>Günlük</span>
+          <small class="mono" id="journal-today-badge"></small>
+        </button>
+        <button type="button" class="icon-btn quick-icon-btn" id="journal-settings-btn" aria-label="Günlük ayarları ve arşivi" title="Günlük ayarları ve arşivi">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-sliders"/></svg>
+        </button>
+        <button type="button" class="icon-btn quick-icon-btn" id="sidebar-draw-btn" aria-label="Çizim tahtasını aç (Excalidraw)" title="Çizim tahtası (Excalidraw)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-pen-tool"/></svg>
+        </button>
+        <button type="button" class="icon-btn quick-icon-btn" id="new-canvas-btn" aria-label="Yeni görsel harita oluştur" title="Yeni görsel harita (.canvas)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-map"/></svg>
+        </button>
+      </div>
+
+      <nav class="tree-wrap" id="tree-wrap" aria-label="Not ağacı">
+        <div id="journal-today-box" class="journal-today-box" hidden></div>
+        <div id="pinned-section" class="pinned-section" hidden></div>
+        <div id="tree"></div>
+        <div id="tree-root-drop" class="tree-root-drop mono" hidden>Kök dizine taşımak için buraya bırakın</div>
+        <div id="journal-archive-box" class="journal-archive-box" hidden></div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button type="button" class="vault-switcher-btn" id="vault-switcher-btn" title="Kasaları yönet ve değiştir (Obsidian kasası ekle)">
+          <span class="save-dot dot-saved" aria-hidden="true"></span>
+          <span class="sidebar-foot-text">
+            <span id="vault-label">Ana Kasa</span>
+            <small class="mono" id="vault-count">—</small>
+          </span>
+          <svg class="vault-switcher-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+        </button>
+        <button type="button" class="icon-btn trash-btn" id="trash-btn" aria-label="Çöp kutusu" title="Çöp kutusu">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-trash"/></svg>
+          <span class="trash-badge mono" id="trash-badge" hidden>0</span>
+        </button>
+        <button type="button" class="theme-btn" id="theme-btn" aria-label="Tema seç" title="Tema seç" aria-expanded="false">
+          <span class="theme-btn-dot" id="theme-btn-dot" aria-hidden="true"></span>
+          <span id="theme-btn-label">Tema</span>
+        </button>
+      </div>
+    </aside>
+    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Kenar çubuğu genişliğini ayarla"></div>
+    <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+    <!-- ---------------- Çalışma alanı ---------------- -->
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="icon-btn sidebar-toggle" id="sidebar-toggle" aria-label="Kenar çubuğunu aç veya kapat" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-menu"/></svg>
+        </button>
+        <button type="button" class="icon-btn focus-toggle" id="focus-toggle" aria-label="Kenar çubuğunu gizle veya göster (Ctrl+\)" title="Odak modu (Ctrl+\)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-panel-left"/></svg>
+        </button>
+        <button type="button" class="icon-btn wide-toggle" id="wide-toggle-btn" aria-label="Geniş sayfa modunu aç veya kapat" title="Geniş sayfa modu" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-maximize"/></svg>
+        </button>
+        <nav class="breadcrumb" aria-label="Sayfa yolu">
+          <span class="crumb-path mono" id="crumb-path"></span>
+          <span class="crumb-title" id="crumb-title">—</span>
+        </nav>
+        <div class="topbar-spacer"></div>
+        <div class="save-status" id="save-status" role="status" aria-live="polite" data-state="saved">
+          <span class="save-dot dot-saved" id="save-dot" aria-hidden="true"></span>
+          <span id="save-status-text">Kaydedildi</span>
+        </div>
+        <button type="button" class="topbar-btn ink-toggle-btn" id="ink-toggle-btn" aria-label="Doğrudan notun üstüne çiz" title="Notun üstüne çiz" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-edit"/></svg>
+          <span class="topbar-btn-label">Üstüne Çiz</span>
+        </button>
+        <button type="button" class="topbar-btn" id="draw-btn" aria-label="Excalidraw çizim tahtası aç" title="Excalidraw çizim tahtası (/çizim)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-pen-tool"/></svg>
+          <span class="topbar-btn-label">Tahta</span>
+        </button>
+        <button type="button" class="topbar-btn audio-trigger-btn" id="audio-btn" aria-label="Ses kaydı ve kayıtlı sesler" title="Ses kaydet veya mevcut kaydı ekle (/ses)" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-mic"/></svg>
+          <span class="topbar-btn-label">Ses</span>
+        </button>
+        <button type="button" class="topbar-btn" id="upload-btn" aria-label="Dosya veya görsel ekle" title="Dosya ekle">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-upload"/></svg>
+          <span class="topbar-btn-label">Ekle</span>
+        </button>
+        <button type="button" class="icon-btn" id="pets-btn" aria-label="Piksel dostlar" title="Piksel dostlar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-paw"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="delete-btn" aria-label="Bu notu sil" title="Notu sil">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-trash"/></svg>
+        </button>
+        <div class="view-toggle" role="group" aria-label="Görünüm">
+          <button type="button" id="view-rich-btn" aria-pressed="true">Zengin</button>
+          <button type="button" id="view-source-btn" aria-pressed="false">Markdown kaynağı</button>
+        </div>
+      </header>
+
+      <div class="page-scroll" id="page-scroll">
+        <div class="page-layout">
+          <!-- Sayfa -->
+          <section class="page" id="editor-section" aria-label="Not sayfası">
+            <div class="rich-safety-note" id="rich-safety-note" hidden role="note">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-info"/></svg>
+              <p>Bu not gelişmiş Markdown içeriyor; veri kaybını önlemek için kaynak modu açıldı.</p>
+              <button type="button" class="mini-btn" id="rich-safety-switch">Zengin moda geç</button>
+            </div>
+            <div class="page-loading" id="page-loading" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <span>Not yükleniyor…</span>
+            </div>
+
+            <div class="journal-future-banner" id="journal-future-banner" hidden role="note">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-calendar"/></svg>
+              <p id="journal-future-banner-text">Yarının günlük sayfasındasın. Bugün yarına bıraktığın görev ve notlar burada toplanır.</p>
+              <button type="button" class="mini-btn" id="journal-back-today-btn">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-arrow-left"/></svg>
+                <span>Bugüne dön</span>
+              </button>
+            </div>
+
+            <header class="page-head">
+              <p class="eyebrow mono" id="meta-path-eyebrow">SAYFA</p>
+              <div class="title-mask" id="title-mask">
+                <input id="note-title" class="note-title" type="text" aria-label="Not başlığı" autocomplete="off" spellcheck="false" maxlength="120">
+              </div>
+              <div class="meta-row mono" aria-label="Not bilgileri">
+                <span id="meta-date">—</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span id="meta-words">0 kelime</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span id="meta-readtime">~1 dk</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span class="meta-path" id="meta-path">—</span>
+                <button type="button" class="backlinks-pill mono" id="backlinks-toggle" hidden aria-expanded="false" aria-controls="backlinks-section">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><use href="#icon-link-2"/></svg>
+                  <span id="backlinks-count">0 bağlantı</span>
+                </button>
+              </div>
+              <section class="backlinks-drawer" id="backlinks-section" hidden aria-label="Geri bağlantılar">
+                <div class="backlinks-list" id="backlinks-list"></div>
+              </section>
+              <div class="todo-progress" id="todo-progress" hidden aria-label="Görev ilerlemesi">
+                <div class="todo-progress-track"><div class="todo-progress-fill" id="todo-progress-fill"></div></div>
+                <span class="todo-progress-label mono" id="todo-progress-label">0/0</span>
+              </div>
+            </header>
+
+            <div id="editor-blocks" class="editor-blocks"></div>
+
+            <textarea id="source-editor" class="source-editor mono" hidden spellcheck="false"
+              aria-label="Markdown kaynağı" placeholder="Markdown kaynağı…"></textarea>
+            <p class="source-hint mono" id="source-hint" hidden>Ham Markdown birebir kaydedilir. <kbd>Ctrl+Enter</kbd> zengin görünüme döner.</p>
+
+            <!-- Yarına Not Bırak Kartı (yalnızca bugünün günlüğünde görünür) -->
+            <section class="journal-tomorrow-card" id="journal-tomorrow-card" hidden aria-label="Yarına not ve görev bırak">
+              <div class="jt-head">
+                <div class="jt-title-group">
+                  <span class="jt-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#icon-arrow-right"/></svg>
+                  </span>
+                  <div class="jt-title-text">
+                    <div class="jt-title-row">
+                      <h3>Yarına Not Bırak</h3>
+                      <span class="jt-count-pill mono" id="jt-count-pill" hidden>0</span>
+                    </div>
+                    <p class="jt-sub" id="jt-date-label">Yarın</p>
+                  </div>
+                </div>
+                <div class="jt-head-actions">
+                  <button type="button" class="mini-btn jt-carry-btn" id="jt-carry-btn" hidden title="Bugünkü tamamlanmamış görevleri yarına aktar">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-check-square"/></svg>
+                    <span id="jt-carry-label">Eksik görevleri aktar</span>
+                  </button>
+                  <button type="button" class="mini-btn jt-open-btn" id="jt-open-tomorrow-btn" title="Yarının günlük sayfasını aç">
+                    <span>Yarını aç</span>
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <form class="jt-composer" id="jt-form" autocomplete="off">
+                <div class="jt-kind-toggle" role="group" aria-label="Öğe türü">
+                  <button type="button" class="jt-kind-btn is-active" id="jt-kind-todo" data-kind="todo" aria-pressed="true" title="Yapılacak görev (- [ ])">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-check-square"/></svg>
+                    <span>Görev</span>
+                  </button>
+                  <button type="button" class="jt-kind-btn" id="jt-kind-note" data-kind="note" aria-pressed="false" title="Not / hatırlatma (-)">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-list"/></svg>
+                    <span>Not</span>
+                  </button>
+                </div>
+                <input type="text" class="jt-input" id="jt-input" maxlength="500"
+                  placeholder="Yarın yapılacak bir görev yaz ve Enter'a bas…" aria-label="Yarına bırakılacak görev veya not">
+                <button type="submit" class="btn btn-accent btn-sm jt-submit-btn" id="jt-submit-btn">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><use href="#icon-plus"/></svg>
+                  <span>Bırak</span>
+                </button>
+              </form>
+
+              <ul class="jt-list" id="jt-list" aria-label="Yarına bırakılanlar"></ul>
+              <p class="jt-empty" id="jt-empty">
+                Yarın için henüz görev veya not bırakmadın. Buraya eklediklerin yarının günlük sayfasında <strong>Dünden Bırakılanlar</strong> bölümünde seni bekler.
+              </p>
+            </section>
+          </section>
+
+          <!-- İçindekiler rayı (geniş ekran) -->
+          <aside class="toc-rail" id="toc-rail" aria-label="İçindekiler">
+            <div class="toc-sticky">
+              <h2 class="toc-title mono">İçindekiler</h2>
+              <ul class="toc-list" id="toc-list"></ul>
+            </div>
+          </aside>
+        </div>
+
+        <svg class="note-ink-svg" id="note-ink-svg" aria-hidden="true"></svg>
+
+        <!-- Boş durum -->
+        <section class="empty-state" id="empty-state" hidden aria-label="Karşılama">
+          <p class="eyebrow mono">MÜREKKEP'E HOŞ GELDİNİZ</p>
+          <h1>Henüz açık bir sayfa yok.</h1>
+          <p class="empty-lead">
+            Notlarınız bilgisayarınızda, <span class="mono">vault/</span> klasöründe düz Markdown dosyaları olarak durur.
+            Aynı klasörü Obsidian'da açtığınızda bağlantılar ve ekler aynen çalışır.
+          </p>
+          <button type="button" class="new-note-btn empty-cta" id="empty-new-btn">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-plus"/></svg>
+            İlk notunuzu oluşturun
+          </button>
+          <ul class="empty-hints">
+            <li><kbd class="mono">/</kbd> ile blok menüsünü açın; başlık, yapılacak, kod, <strong>çizim</strong> ve daha fazlası.</li>
+            <li><kbd class="mono">[[</kbd> yazarak başka notlara ve başlıklara bağlanın.</li>
+            <li><kbd class="mono">Ctrl + S</kbd> ile kaydedin; dosyalar sürükle-bırakla eklenebilir.</li>
+            <li>Sol üstten <strong>Günlük</strong> veya <strong>Görsel Harita (.canvas)</strong> oluşturabilirsiniz.</li>
+          </ul>
+        </section>
+      </div>
+
+      <!-- Not Üstü Doğrudan Çizim Yüzen Çubuğu -->
+      <div class="note-ink-bar" id="note-ink-bar" hidden role="toolbar" aria-label="Not üstü çizim araçları">
+        <div class="ink-group">
+          <button type="button" class="ink-btn is-active" data-ink-tool="pen" title="Kalem">Kalem</button>
+          <button type="button" class="ink-btn" data-ink-tool="highlighter" title="Fosforlu kalem">Fosforlu</button>
+          <button type="button" class="ink-btn" data-ink-tool="arrow" title="Ok">Ok</button>
+          <button type="button" class="ink-btn" data-ink-tool="rect" title="Kutu">Kutu</button>
+          <button type="button" class="ink-btn" data-ink-tool="ellipse" title="Elips">Elips</button>
+          <button type="button" class="ink-btn" data-ink-tool="line" title="Çizgi">Çizgi</button>
+          <button type="button" class="ink-btn" data-ink-tool="eraser" title="Silgi">Silgi</button>
+        </div>
+        <span class="ink-sep" aria-hidden="true"></span>
+        <div class="ink-colors" id="ink-colors" aria-label="Renkler"></div>
+        <span class="ink-sep" aria-hidden="true"></span>
+        <div class="ink-group">
+          <button type="button" class="ink-btn" data-ink-width="2" title="İnce">İ</button>
+          <button type="button" class="ink-btn is-active" data-ink-width="3" title="Orta">O</button>
+          <button type="button" class="ink-btn" data-ink-width="6" title="Kalın">K</button>
+          <button type="button" class="ink-btn is-active" id="ink-rough-btn" title="El çizimi / Düz">Eskiz</button>
+        </div>
+        <span class="ink-sep" aria-hidden="true"></span>
+        <div class="ink-group">
+          <button type="button" class="ink-btn" id="ink-undo-btn" title="Geri al">↶</button>
+          <button type="button" class="ink-btn" id="ink-redo-btn" title="Yinele">↷</button>
+          <button type="button" class="ink-btn" id="ink-vis-btn" title="Çizimleri gizle/göster">Gizle</button>
+          <button type="button" class="ink-btn" id="ink-clear-btn" title="Bu nottaki çizimleri temizle">Temizle</button>
+          <button type="button" class="btn btn-accent btn-sm ink-done-btn" id="ink-done-btn">Bitti</button>
+        </div>
+      </div>
+
+      <!-- Görsel Harita / Tuval (.canvas) Çalışma Alanı -->
+      <section class="canvas-workspace" id="canvas-section" hidden aria-label="Görsel harita tuvali">
+        <div class="canvas-toolbar">
+          <input type="text" id="canvas-title" class="canvas-title-input" aria-label="Harita başlığı" autocomplete="off" spellcheck="false" maxlength="100">
+          <span class="canvas-meta mono" id="canvas-meta-count">0 kart · 0 bağlantı</span>
+          <div class="canvas-toolbar-spacer"></div>
+          <div class="canvas-color-bar" id="canvas-color-bar" hidden aria-label="Kart rengi"></div>
+          <button type="button" class="mini-btn" id="canvas-add-card">+ Kart</button>
+          <button type="button" class="mini-btn" id="canvas-add-note">+ Not Bağla</button>
+          <button type="button" class="mini-btn" id="canvas-add-group">+ Grup</button>
+          <button type="button" class="mini-btn" id="canvas-edge-label" hidden>Ok etiketi</button>
+          <button type="button" class="mini-btn canvas-danger-btn" id="canvas-delete-sel" hidden>Sil</button>
+          <button type="button" class="mini-btn" id="canvas-open-graph" title="Not bağlantı haritasını aç">Bağlantılar</button>
+          <div class="canvas-zoom-group">
+            <button type="button" class="icon-btn canvas-zoom-btn" id="canvas-zoom-out" aria-label="Uzaklaştır" title="Uzaklaştır">−</button>
+            <span class="mono canvas-zoom-label" id="canvas-zoom-label">100%</span>
+            <button type="button" class="icon-btn canvas-zoom-btn" id="canvas-zoom-in" aria-label="Yakınlaştır" title="Yakınlaştır">+</button>
+            <button type="button" class="mini-btn" id="canvas-fit-btn" title="Tüm kartları ekrana sığdır">Sığdır</button>
+          </div>
+        </div>
+        <div class="canvas-viewport" id="canvas-viewport">
+          <div class="canvas-world" id="canvas-world">
+            <svg class="canvas-edges" id="canvas-edges" aria-hidden="true">
+              <defs>
+                <marker id="canvas-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--ink-3)"/>
+                </marker>
+                <marker id="canvas-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)"/>
+                </marker>
+              </defs>
+            </svg>
+            <div class="canvas-nodes" id="canvas-nodes"></div>
+          </div>
+          <div class="canvas-hint mono">Çift tıkla: yeni kart · Kart kenar noktasından sürükle: ok çiz · Boş alanı sürükle: gez</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Görsel önizleme (Lightbox) -->
+  <div class="lightbox-backdrop" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Görsel önizleme">
+    <button type="button" class="lightbox-close icon-btn" id="lightbox-close" aria-label="Kapat">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><use href="#icon-x"/></svg>
+    </button>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" alt="">
+      <figcaption class="lightbox-caption mono" id="lightbox-caption"></figcaption>
+    </figure>
+  </div>
+
+  <!-- Onay modalı -->
+  <div class="modal-backdrop" id="confirm-modal" hidden>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h2 id="confirm-title">Emin misiniz?</h2>
+      <p id="confirm-message"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="confirm-cancel">Vazgeç</button>
+        <button type="button" class="btn btn-ink" id="confirm-confirm">Tamam</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Özel metin giriş modalı (tarayıcı prompt yerine) -->
+  <div class="modal-backdrop" id="prompt-modal" hidden>
+    <form class="modal" id="prompt-form" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
+      <h2 id="prompt-title">Giriş</h2>
+      <p id="prompt-message"></p>
+      <input type="text" class="modal-input" id="prompt-input" autocomplete="off" spellcheck="false">
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="prompt-cancel">Vazgeç</button>
+        <button type="submit" class="btn btn-accent" id="prompt-confirm">Tamam</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Komut Paleti & Tam Metin Arama (Ctrl+K) -->
+  <div class="modal-backdrop cmd-backdrop" id="cmd-modal" hidden>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Hızlı arama ve komut paleti">
+      <div class="cmd-head">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><use href="#icon-search"/></svg>
+        <input type="text" class="cmd-input" id="cmd-input" placeholder="Not, içerik veya komut ara… (örn. yeni not, tema)" autocomplete="off" spellcheck="false">
+        <kbd class="mono">Esc</kbd>
+      </div>
+      <div class="cmd-results" id="cmd-results" role="listbox"></div>
+      <div class="cmd-foot mono">
+        <span><kbd>↑↓</kbd> gezin</span>
+        <span><kbd>Enter</kbd> aç</span>
+        <span><kbd>Esc</kbd> kapat</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Çöp Kutusu Modalı -->
+  <div class="modal-backdrop" id="trash-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+      <div class="modal-head-row">
+        <h2 id="trash-title">Çöp Kutusu</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="trash-empty-btn">Tümünü boşalt</button>
+      </div>
+      <p class="modal-sub">Silinen notlar ve klasörler burada güvenle saklanır; istediğiniz zaman geri yükleyebilirsiniz.</p>
+      <div class="trash-list" id="trash-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ink" id="trash-close">Kapat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Excalidraw Benzeri Tam Ekran Çizim Tahtası Modalı -->
+  <div class="ex-backdrop" id="draw-modal" hidden role="dialog" aria-modal="true" aria-labelledby="draw-modal-title">
+    <div class="ex-studio">
+      <div class="ex-custom-bg" aria-hidden="true"></div>
+      <!-- Sonsuz Tuval -->
+      <div class="ex-stage-wrap" id="draw-stage-wrap" data-bg-grid="dots" data-bg-dark="0">
+        <svg id="draw-svg" class="ex-svg">
+          <g id="draw-world">
+            <g id="draw-elements"></g>
+            <g id="draw-overlay"></g>
+          </g>
+        </svg>
+        <textarea id="draw-text-input" class="ex-text-editor" hidden spellcheck="false" aria-label="Tuval metni"></textarea>
+      </div>
+
+      <!-- Sol Üst: Başlık + Zemin + Temizle -->
+      <div class="ex-float ex-top-left">
+        <strong class="ex-title" id="draw-modal-title">Çizim Tahtası</strong>
+        <button type="button" class="ex-pill-btn" id="draw-bg-btn" title="Zemin değiştir">Zemin: Noktalı</button>
+        <button type="button" class="ex-pill-btn" id="draw-clear-btn" title="Tuvali temizle">Temizle</button>
+      </div>
+
+      <!-- Üst Orta: Excalidraw Yüzen Araç Çubuğu -->
+      <div class="ex-float ex-toolbar" role="toolbar" aria-label="Çizim araçları">
+        <button type="button" class="ex-tool-btn" data-draw-tool="select" title="Seç (1 / V)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7 16 2.5-6.5L20 11 4 4Z"/></svg>
+          <span class="ex-key mono">1</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="hand" title="Gezin / El (2 / H / Boşluk)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>
+          <span class="ex-key mono">2</span>
+        </button>
+        <span class="ex-sep" aria-hidden="true"></span>
+        <button type="button" class="ex-tool-btn" data-draw-tool="rect" title="Dikdörtgen (3 / R)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+          <span class="ex-key mono">3</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="diamond" title="Baklava / Karar (4 / D)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3 21 12 12 21 3 12Z"/></svg>
+          <span class="ex-key mono">4</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="ellipse" title="Elips / Daire (5 / O)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="12" rx="9" ry="7"/></svg>
+          <span class="ex-key mono">5</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="arrow" title="Ok (6 / A)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5"/><path d="M11 5h8v8"/></svg>
+          <span class="ex-key mono">6</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="line" title="Çizgi (7 / L)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 19 19 5"/></svg>
+          <span class="ex-key mono">7</span>
+        </button>
+        <button type="button" class="ex-tool-btn is-active" data-draw-tool="freedraw" title="Kalem (8 / P)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+          <span class="ex-key mono">8</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="text" title="Metin (9 / T)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2"/><path d="M12 5v14"/><path d="M9 19h6"/></svg>
+          <span class="ex-key mono">9</span>
+        </button>
+        <button type="button" class="ex-tool-btn" data-draw-tool="eraser" title="Silgi (0 / E)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+          <span class="ex-key mono">0</span>
+        </button>
+      </div>
+
+      <!-- Sağ Üst: Arka plansız + Dışa Aktar + Vazgeç + Kaydet -->
+      <div class="ex-float ex-top-right">
+        <button type="button" class="ex-pill-btn ex-transparent-btn" id="draw-transparent-btn" aria-pressed="false" title="Çizimi arka plansız (şeffaf) olarak nota ekle ve dışa aktar">Arka plansız</button>
+        <button type="button" class="ex-pill-btn mono" id="draw-export-png" title="PNG olarak indir">PNG</button>
+        <button type="button" class="ex-pill-btn mono" id="draw-export-svg" title="SVG olarak indir">SVG</button>
+        <button type="button" class="ex-pill-btn" id="draw-cancel-btn">Kapat</button>
+        <button type="button" class="btn btn-accent btn-sm" id="draw-save-btn">Nota Kaydet</button>
+      </div>
+
+      <!-- Sol Özellik Paneli (Excalidraw Inspector) -->
+      <aside class="ex-float ex-props" id="draw-props" aria-label="Çizim özellikleri">
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Çizgi</div>
+          <div class="ex-swatches" id="draw-stroke-colors"></div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Dolgu</div>
+          <div class="ex-swatches" id="draw-fill-colors"></div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Dolgu stili</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn is-active" data-fill-style="hachure" title="Tarama">Tarama</button>
+            <button type="button" class="ex-seg-btn" data-fill-style="cross-hatch" title="Çapraz tarama">Çapraz</button>
+            <button type="button" class="ex-seg-btn" data-fill-style="solid" title="Düz dolgu">Düz</button>
+          </div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Kalınlık</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn" data-stroke-width="1.5">İnce</button>
+            <button type="button" class="ex-seg-btn is-active" data-stroke-width="2.5">Orta</button>
+            <button type="button" class="ex-seg-btn" data-stroke-width="4.5">Kalın</button>
+          </div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Çizgi tipi</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn is-active" data-stroke-style="solid">Düz</button>
+            <button type="button" class="ex-seg-btn" data-stroke-style="dashed">Kesikli</button>
+            <button type="button" class="ex-seg-btn" data-stroke-style="dotted">Noktalı</button>
+          </div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Eskiz stili</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn" data-roughness="0" title="Mimari düz çizgi">Düz</button>
+            <button type="button" class="ex-seg-btn is-active" data-roughness="1" title="El çizimi">El</button>
+            <button type="button" class="ex-seg-btn" data-roughness="2" title="Yoğun eskiz">Eskiz</button>
+          </div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Yazı tipi</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn is-active" data-font-family="hand">El yazısı</button>
+            <button type="button" class="ex-seg-btn" data-font-family="sans">Normal</button>
+            <button type="button" class="ex-seg-btn" data-font-family="mono">Kod</button>
+          </div>
+        </div>
+        <div class="ex-prop-group">
+          <div class="ex-prop-label">Opaklık <span class="mono" id="draw-opacity-val">100%</span></div>
+          <input type="range" id="draw-opacity" min="15" max="100" step="5" value="100">
+        </div>
+        <div class="ex-prop-group" id="draw-sel-actions" hidden>
+          <div class="ex-prop-label">Seçili öğe</div>
+          <div class="ex-seg-row">
+            <button type="button" class="ex-seg-btn" id="draw-layer-front" title="Öne getir">Öne</button>
+            <button type="button" class="ex-seg-btn" id="draw-layer-back" title="Arkaya gönder">Arkaya</button>
+            <button type="button" class="ex-seg-btn" id="draw-dup-btn" title="Çoğalt (Ctrl+D)">Çoğalt</button>
+            <button type="button" class="ex-seg-btn ex-danger-seg" id="draw-del-btn" title="Sil (Del)">Sil</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Sol Alt: Yakınlaştırma & Geri Al / Yinele -->
+      <div class="ex-bottom-left">
+        <div class="ex-float ex-mini-bar">
+          <button type="button" class="ex-pill-btn" id="draw-zoom-out" aria-label="Uzaklaştır">−</button>
+          <span class="mono ex-zoom-val" id="draw-zoom-label">100%</span>
+          <button type="button" class="ex-pill-btn" id="draw-zoom-in" aria-label="Yakınlaştır">+</button>
+          <button type="button" class="ex-pill-btn" id="draw-fit-btn" title="Çizimi ekrana sığdır">Sığdır</button>
+        </div>
+        <div class="ex-float ex-mini-bar">
+          <button type="button" class="ex-pill-btn" id="draw-undo-btn" title="Geri al (Ctrl+Z)">↶</button>
+          <button type="button" class="ex-pill-btn" id="draw-redo-btn" title="Yinele (Ctrl+Shift+Z)">↷</button>
+        </div>
+      </div>
+
+      <!-- Sağ Alt: Kısayol İpucu -->
+      <div class="ex-bottom-right mono">
+        Çift tıkla: metin / şekil içine yaz · Boşluk+sürükle: gez · Shift: orantılı
+      </div>
+    </div>
+  </div>
+
+  <!-- Günlük Ayarları ve Arşivi Modalı -->
+  <div class="modal-backdrop" id="journal-modal" hidden>
+    <div class="modal modal-wide modal-journal" role="dialog" aria-modal="true" aria-labelledby="journal-modal-title">
+      <div class="modal-head-row">
+        <div>
+          <h2 id="journal-modal-title">Günlük</h2>
+          <p class="modal-sub" id="journal-today-label">Bugün</p>
+        </div>
+        <button type="button" class="btn btn-accent btn-sm" id="journal-modal-open-today">Bugünü Aç</button>
+      </div>
+      <p class="journal-info-note">
+        Her gün için tarihli bir sayfa oluşturulur. Gün bittiğinde o sayfa otomatik olarak arşivde tarihle saklanır ve yeni günde temiz bir günlük sayfası açılır.
+      </p>
+      <div class="journal-layout">
+        <form class="journal-settings-form" id="journal-settings-form">
+          <div class="journal-section-title mono">AYARLAR</div>
+          <label class="journal-toggle-row">
+            <span>Günlük modunu göster</span>
+            <span class="switch"><input type="checkbox" id="journal-enabled"><span class="switch-track"></span></span>
+          </label>
+          <label class="journal-toggle-row">
+            <span>Açılışta bugünün günlüğünü aç</span>
+            <span class="switch"><input type="checkbox" id="journal-auto-open"><span class="switch-track"></span></span>
+          </label>
+          <label class="journal-toggle-row">
+            <span>Gün değişince otomatik yeni sayfaya geç</span>
+            <span class="switch"><input type="checkbox" id="journal-auto-rollover"><span class="switch-track"></span></span>
+          </label>
+          <label class="journal-field">
+            <span>Arşiv klasörü</span>
+            <input type="text" class="modal-input" id="journal-folder" placeholder="Günlük" maxlength="80">
+          </label>
+          <label class="journal-field">
+            <span>Yeni gün şablonu (Markdown)</span>
+            <textarea class="modal-input journal-template-input mono" id="journal-template" rows="4" placeholder="## Bugün"></textarea>
+          </label>
+          <div class="journal-form-actions">
+            <button type="submit" class="btn btn-ink btn-sm" id="journal-save-settings">Ayarları Kaydet</button>
+          </div>
+        </form>
+        <div class="journal-archive-col">
+          <div class="journal-section-title mono">ARŞİV (<span id="journal-archive-count">0</span>)</div>
+          <div class="journal-archive-list" id="journal-archive-list"></div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="journal-close">Kapat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tam Ekran Bağlantı Haritası (Graph View) -->
+  <div class="graph-fullscreen" id="graph-modal" hidden role="dialog" aria-modal="true" aria-labelledby="graph-title">
+    <div class="graph-stage">
+      <div class="graph-custom-bg" aria-hidden="true"></div>
+      <canvas id="graph-canvas"></canvas>
+      <div class="ex-float graph-top-left">
+        <strong id="graph-title">Not Bağlantı Haritası</strong>
+        <span class="mono graph-stats" id="graph-stats">Yükleniyor…</span>
+      </div>
+      <div class="ex-float graph-top-right">
+        <input type="search" class="graph-search-input" id="graph-search" placeholder="Not ara…" autocomplete="off" spellcheck="false" aria-label="Bağlantı haritasında not ara">
+        <button type="button" class="ex-pill-btn" id="graph-orphans-btn" aria-pressed="true" title="Bağlantısız notları göster veya gizle">Bağlantısızlar</button>
+        <button type="button" class="ex-pill-btn" id="graph-labels-btn" title="Etiket görünümü (Otomatik / Kapalı / Açık)">Etiket: Oto</button>
+        <button type="button" class="ex-pill-btn" id="graph-reset-btn" title="Haritayı ekrana sığdır">Ortala</button>
+        <button type="button" class="btn btn-ink btn-sm" id="graph-close">Kapat</button>
+      </div>
+      <div class="ex-bottom-right mono">
+        Düğüme tıkla: notu aç · Sürükle: taşı / gez · Tekerlek: yakınlaştır · Esc: kapat
+      </div>
+    </div>
+  </div>
+
+  <!-- Harita için Not Seçici Modalı -->
+  <div class="modal-backdrop" id="note-picker-modal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="note-picker-title">
+      <h2 id="note-picker-title">Haritaya Not Bağla</h2>
+      <input type="search" class="modal-input" id="note-picker-search" placeholder="Not ara…" autocomplete="off">
+      <div class="note-picker-list" id="note-picker-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="note-picker-cancel">Vazgeç</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Obsidian Tarzı Kasa / Proje Değiştirici Modalı -->
+  <div class="modal-backdrop" id="vault-modal" hidden>
+    <div class="modal modal-wide modal-vaults" role="dialog" aria-modal="true" aria-labelledby="vault-modal-title">
+      <div class="modal-head-row">
+        <div>
+          <h2 id="vault-modal-title">Kasalar &amp; Projeler</h2>
+          <p class="modal-sub">Her kasa kendi notlarını, haritalarını ve günlüğünü ayrı klasörde saklar; tema ve arka planınız tüm kasalarda sabit kalır.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="vault-modal-close">Kapat</button>
+      </div>
+      <div class="vault-modal-grid">
+        <div class="vault-col">
+          <div class="journal-section-title mono">KAYITLI KASALAR (<span id="vault-list-count">0</span>)</div>
+          <div class="vault-list" id="vault-list"></div>
+        </div>
+        <div class="vault-col">
+          <div class="vault-tabs" role="tablist">
+            <button type="button" class="vault-tab is-active" id="vault-tab-create" role="tab" aria-selected="true">Yeni Kasa Oluştur</button>
+            <button type="button" class="vault-tab" id="vault-tab-open" role="tab" aria-selected="false">Mevcut Klasör Aç</button>
+          </div>
+
+          <form class="vault-form" id="vault-create-form">
+            <label class="journal-field">
+              <span>Kasa / Proje adı</span>
+              <input type="text" class="modal-input" id="vault-create-name" placeholder="örn. Yazılım Projelerim, Okul, Roman" required maxlength="80" autocomplete="off">
+            </label>
+            <label class="journal-field">
+              <span>Konum (boş bırakırsanız varsayılan klasöre açılır)</span>
+              <input type="text" class="modal-input mono" id="vault-create-parent" placeholder="varsayılan: vaults/" autocomplete="off" spellcheck="false">
+            </label>
+            <p class="vault-error" id="vault-create-error" hidden></p>
+            <div class="vault-form-foot">
+              <button type="submit" class="btn btn-accent btn-sm">Oluştur ve Aç</button>
+            </div>
+          </form>
+
+          <form class="vault-form" id="vault-open-form" hidden>
+            <label class="journal-field">
+              <span>Klasör yolu (Obsidian kasası veya herhangi bir klasör)</span>
+              <div class="vault-path-row">
+                <input type="text" class="modal-input mono" id="vault-open-path" placeholder="~/Belgeler/ObsidianKasam" required autocomplete="off" spellcheck="false">
+                <button type="button" class="mini-btn" id="vault-browse-btn">Gözat</button>
+              </div>
+            </label>
+            <div class="vault-browser" id="vault-browser" hidden>
+              <div class="vault-browser-head">
+                <button type="button" class="mini-btn" id="vault-browser-up" title="Üst klasöre çık">↑ Üst</button>
+                <span class="mono vault-browser-path" id="vault-browser-path"></span>
+                <button type="button" class="mini-btn vault-browser-pick" id="vault-browser-pick">Bunu Seç</button>
+              </div>
+              <div class="vault-browser-list" id="vault-browser-list"></div>
+            </div>
+            <label class="journal-field">
+              <span>Görünen ad (isteğe bağlı)</span>
+              <input type="text" class="modal-input" id="vault-open-name" placeholder="Boşsa klasör adı kullanılır" maxlength="80" autocomplete="off">
+            </label>
+            <p class="vault-error" id="vault-open-error" hidden></p>
+            <div class="vault-form-foot">
+              <button type="submit" class="btn btn-accent btn-sm">Kasayı Ekle ve Aç</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tema seçici paneli -->
+  <div class="theme-panel" id="theme-panel" hidden role="dialog" aria-label="Tema ve arka plan seçimi">
+    <div class="theme-panel-head">
+      <strong>Temalar</strong>
+      <span class="mono" style="font-size:11px;color:var(--ink-3)">9 tema</span>
+    </div>
+    <div id="theme-panel-body"></div>
+    <div class="bg-section">
+      <div class="theme-panel-group-label mono">ÖZEL ARKA PLAN</div>
+      <div class="bg-actions">
+        <button type="button" class="mini-btn bg-btn" id="bg-upload-btn">Görsel seç</button>
+        <button type="button" class="mini-btn bg-btn" id="bg-url-btn">URL</button>
+        <button type="button" class="mini-btn bg-btn bg-clear-btn" id="bg-clear-btn" hidden>Kaldır</button>
+      </div>
+      <div class="bg-sliders" id="bg-sliders" hidden>
+        <label class="bg-slider-row">
+          <span>Görünürlük</span>
+          <input type="range" id="bg-opacity" min="8" max="85" step="1" value="35">
+          <span class="mono" id="bg-opacity-val">35%</span>
+        </label>
+        <label class="bg-slider-row">
+          <span>Bulanıklık</span>
+          <input type="range" id="bg-blur" min="0" max="20" step="1" value="4">
+          <span class="mono" id="bg-blur-val">4px</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Piksel Dostlar ayar paneli -->
+  <div class="pets-panel" id="pets-panel" hidden role="dialog" aria-label="Piksel dostlar ayarları">
+    <div class="pets-panel-head">
+      <div class="pets-panel-title-wrap">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-paw"/></svg>
+        <strong>Piksel Dostlar</strong>
+      </div>
+      <label class="switch" title="Piksel dostları aç veya kapat">
+        <input type="checkbox" id="pets-enabled">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <p class="pets-panel-sub">Pencerenin altında dolaşan dostlarını seç (birden fazla seçebilirsin).</p>
+    <div class="pets-grid" id="pets-grid"></div>
+    <div class="pets-panel-foot">
+      <div class="pets-size-group" role="group" aria-label="Boyut">
+        <button type="button" class="pets-size-btn" data-pet-scale="3">Normal</button>
+        <button type="button" class="pets-size-btn" data-pet-scale="4">Büyük</button>
+      </div>
+      <button type="button" class="mini-btn" id="pets-ball-btn">Top at</button>
+    </div>
+  </div>
+
+  <!-- Yüzen Ses Kaydedici & Ses Kayıtları paneli -->
+  <aside class="audio-panel" id="audio-panel" hidden role="dialog" aria-label="Ses kaydedici ve kayıtlı sesler" data-mode="idle">
+    <div class="audio-panel-head">
+      <div class="audio-panel-title-wrap">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-mic"/></svg>
+        <strong>Ses Kaydı</strong>
+      </div>
+      <div class="audio-tabs" role="tablist" aria-label="Ses paneli sekmeleri">
+        <button type="button" class="audio-tab is-active" id="audio-tab-record" role="tab" aria-selected="true" aria-controls="audio-pane-record">Kaydet</button>
+        <button type="button" class="audio-tab" id="audio-tab-library" role="tab" aria-selected="false" aria-controls="audio-pane-library">Kayıtlar</button>
+      </div>
+      <button type="button" class="icon-btn audio-panel-close" id="audio-panel-close" aria-label="Ses panelini kapat">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><use href="#icon-x"/></svg>
+      </button>
+    </div>
+
+    <div class="audio-pane" id="audio-pane-record" role="tabpanel">
+      <div class="audio-dest-row">
+        <span class="audio-dest-label">Dizin:</span>
+        <span class="audio-dest-path mono" id="audio-folder-label">Kasa kökü</span>
+      </div>
+
+      <label class="audio-name-field">
+        <span class="audio-field-label">Ses dosyası adı</span>
+        <div class="audio-name-wrap">
+          <input type="text" id="audio-name-input" class="audio-name-input" placeholder="ör. G01_baseline" autocomplete="off" spellcheck="false" maxlength="100">
+          <span class="audio-ext-badge mono" id="audio-ext-badge">.webm</span>
+        </div>
+      </label>
+
+      <div class="audio-stage">
+        <div class="audio-stage-top">
+          <span class="audio-status-pill">
+            <span class="audio-status-dot" id="audio-status-dot" data-state="idle"></span>
+            <span id="audio-status-text">Kayıt için hazır</span>
+          </span>
+          <span class="audio-timer mono" id="audio-timer">00:00</span>
+        </div>
+        <div class="audio-viz" id="audio-viz" aria-hidden="true"></div>
+      </div>
+
+      <p class="audio-error-box" id="audio-error-box" hidden role="alert"></p>
+
+      <div class="audio-controls" id="audio-controls-idle">
+        <button type="button" class="audio-rec-btn" id="audio-start-btn">
+          <span class="audio-rec-dot" aria-hidden="true"></span>
+          <span>Kaydı Başlat</span>
+        </button>
+      </div>
+
+      <div class="audio-controls audio-controls-row" id="audio-controls-active" hidden>
+        <button type="button" class="mini-btn" id="audio-pause-btn">Duraklat</button>
+        <button type="button" class="mini-btn primary" id="audio-stop-btn">Kaydı Bitir</button>
+        <button type="button" class="mini-btn danger-ghost" id="audio-cancel-btn">İptal</button>
+      </div>
+
+      <div class="audio-review" id="audio-controls-review" hidden>
+        <audio id="audio-preview-player" class="audio-player" controls preload="metadata"></audio>
+        <div class="audio-review-actions">
+          <button type="button" class="mini-btn primary" id="audio-save-insert-btn">Kaydet ve Nota Ekle</button>
+          <button type="button" class="mini-btn" id="audio-save-only-btn">Sadece Dizine Kaydet</button>
+          <button type="button" class="mini-btn danger-ghost" id="audio-retry-btn">Yeniden</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="audio-pane" id="audio-pane-library" role="tabpanel" hidden>
+      <div class="audio-library-bar">
+        <input type="search" id="audio-library-search" class="audio-library-search" placeholder="Ses kayıtlarında ara…" aria-label="Ses kayıtlarında ara" autocomplete="off">
+        <button type="button" class="icon-btn" id="audio-library-refresh" title="Listeyi yenile" aria-label="Ses kayıtlarını yenile">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-rotate-ccw"/></svg>
+        </button>
+      </div>
+      <div class="audio-library-list" id="audio-library-list"></div>
+    </div>
+  </aside>
+
+  <!-- Veritabanı Satır Detay Penceresi (Saatli notlar + Grafik görselleri) -->
+  <div class="db-detail-modal" id="db-detail-modal" hidden role="dialog" aria-modal="true" aria-label="Kayıt detayı">
+    <div class="db-detail-backdrop"></div>
+    <div class="db-detail-dialog" id="db-detail-dropzone">
+      <header class="db-detail-head">
+        <input type="text" id="db-detail-title" class="db-detail-title" placeholder="Kayıt başlığı…" aria-label="Kayıt başlığı" autocomplete="off">
+        <div class="db-detail-head-acts">
+          <button type="button" class="icon-btn" id="db-detail-delete" title="Bu satırı sil" aria-label="Satırı sil">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-trash"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="db-detail-close" title="Kapat (Esc)" aria-label="Detay penceresini kapat">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><use href="#icon-x"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="db-detail-scroll">
+        <section class="db-detail-props" id="db-detail-props" aria-label="Özellikler"></section>
+
+        <section class="db-detail-section">
+          <div class="db-detail-sec-head">
+            <h3>İşlem Notları</h3>
+            <button type="button" class="mini-btn" id="db-detail-stamp">+ Saat ekle</button>
+          </div>
+          <textarea id="db-detail-notes" class="db-detail-notes" placeholder="Saatli analiz ve notlarınızı yazın… (örn. 10.20 : Önceki günün low'unu aldı…)"></textarea>
+        </section>
+
+        <section class="db-detail-section">
+          <div class="db-detail-sec-head">
+            <h3>Grafikler & Görseller</h3>
+            <div class="db-detail-img-tools">
+              <span class="db-detail-paste-hint mono">Ctrl+V ile yapıştır</span>
+              <button type="button" class="mini-btn" id="db-detail-add-img">+ Görsel Ekle</button>
+            </div>
+          </div>
+          <div class="db-detail-images" id="db-detail-images"></div>
+          <input type="file" id="db-detail-img-input" accept="image/*" multiple hidden aria-hidden="true" tabindex="-1">
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toast-wrap" aria-live="polite"></div>
+
+  <input type="file" id="file-input" multiple hidden aria-hidden="true" tabindex="-1">
+  <input type="file" id="bg-file-input" accept="image/*" hidden aria-hidden="true" tabindex="-1">
+
+  <noscript>
+    <div style="padding:24px;font-family:Georgia,serif">Mürekkep, JavaScript gerektirir. Notlarınız vault klasöründe Markdown olarak durmaya devam eder.</div>
+  </noscript>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+# Kişisel kasa ve yerel veriler
+vault/
+vaults/
+.murekkep-vaults.json
+.murekkep/
+
+# Yerel yedek arşivleri (vault içeriği barındırır)
+.archive/
+*.tar.gz
+
+# Makineye özel Linux masaüstü başlatıcıları
+*.desktop
+
+# Ortam, bağımlılık ve geçici dosyalar
+.env
+.env.*
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

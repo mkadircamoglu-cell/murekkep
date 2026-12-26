@@ -1,0 +1,18 @@
+{
+  "name": "murekkep",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Yerel Markdown kasası üzerinde çalışan, bağımlılıksız Notion benzeri not uygulaması",
+  "scripts": {
+    "start": "node server.js",
+    "test": "npm run test:api && npm run test:markdown",
+    "test:api": "node test-api.mjs",
+    "test:markdown": "node --test public/markdown.test.mjs",
+    "archive": "node scripts/archive.mjs save",
+    "archive:info": "node scripts/archive.mjs info",
+    "archive:restore": "node scripts/archive.mjs restore"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
