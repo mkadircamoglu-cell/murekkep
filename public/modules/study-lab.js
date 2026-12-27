@@ -839,6 +839,27 @@ export function createKokoroPlayer({ api, toast } = {}) {
     }
   }
 
+  function speakWithBrowserTts(clean, targetSpeed) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window) || typeof SpeechSynthesisUtterance !== "function") {
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean.slice(0, 800));
+      const looksTurkish = /[çğıöşüÇĞİÖŞÜ]/.test(clean);
+      utter.lang = looksTurkish ? "tr-TR" : "en-US";
+      utter.rate = Math.max(0.65, Math.min(1.5, Number(targetSpeed) || 0.95));
+      utter.onstart = () => setStatus("Tarayıcı Sesi");
+      utter.onend = () => setStatus("Tamamlandı");
+      utter.onerror = () => setStatus("Hazır");
+      window.speechSynthesis.speak(utter);
+      setStatus("Tarayıcı Sesi");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function speak(text, opts = {}) {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
     if (!clean) {
@@ -846,7 +867,8 @@ export function createKokoroPlayer({ api, toast } = {}) {
       return null;
     }
     if (!api || typeof api.flashcardTts !== "function") {
-      safeNotify(toast, "Kokoro TTS bağlantısı hazır değil.", "error");
+      if (speakWithBrowserTts(clean, opts.speed ?? speed)) return { browserTts: true };
+      safeNotify(toast, "Seslendirme bağlantısı hazır değil.", "error");
       return null;
     }
 
@@ -897,6 +919,11 @@ export function createKokoroPlayer({ api, toast } = {}) {
     } catch (err) {
       if (mySeq !== reqSeq || destroyed) return null;
       loading = false;
+      const canFallback = err?.code === "kokoro_unavailable" || err?.code === "flashcard_unavailable" || err?.status === 503 || err?.status === 501;
+      if (canFallback && speakWithBrowserTts(clean, targetSpeed)) {
+        updateControls();
+        return { browserTts: true };
+      }
       const msg = err?.message || "Kokoro ses sentezi başarısız.";
       setStatus("Hata", true);
       updateControls();
@@ -947,6 +974,9 @@ export function createKokoroPlayer({ api, toast } = {}) {
         audioEl.pause();
         audioEl.currentTime = 0;
       } catch { /* yoksay */ }
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch { /* yoksay */ }
     }
     setStatus("");
     updateControls();
@@ -1017,6 +1047,7 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
   let titleEl = null;
   let typeBtns = [];
   let cardType = "cloze_production";
+  let editingCardId = null;
   let saving = false;
   let lastFocus = null;
   let escHandler = null;
@@ -1241,7 +1272,11 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
     optActive.value = "active";
     const optInbox = el("option", "", "inbox — incelemeye al");
     optInbox.value = "inbox";
-    statusSel.append(optActive, optInbox);
+    const optSuspended = el("option", "", "suspended — askıya al");
+    optSuspended.value = "suspended";
+    const optArchived = el("option", "", "archived — arşivle");
+    optArchived.value = "archived";
+    statusSel.append(optActive, optInbox, optSuspended, optArchived);
     statusWrap.appendChild(statusSel);
     metaRow.append(deckWrap, tagsWrap, statusWrap);
 
@@ -1295,6 +1330,7 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
       tagsInput,
       statusSel,
       ttsCheck,
+      ttsCheckWrap,
       errorBox,
       submitBtn,
       cancelBtn,
@@ -1335,7 +1371,8 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
     const originError = refs.originInput.value.trim();
     const deck = refs.deckInput.value.trim() || "Genel";
     const tags = parseTagsInput(refs.tagsInput.value);
-    const status = refs.statusSel.value === "inbox" ? "inbox" : "active";
+    const allowedStatuses = new Set(["active", "inbox", "suspended", "archived"]);
+    const status = allowedStatuses.has(refs.statusSel.value) ? refs.statusSel.value : "active";
     const synthesizeAudio = Boolean(refs.ttsCheck.checked);
 
     let english = englishRaw;
@@ -1370,7 +1407,12 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
       if (!target) target = english;
     }
 
-    if (!api || typeof api.flashcardCreateCard !== "function") {
+    const isEditing = Boolean(editingCardId);
+    if (isEditing && (!api || typeof api.flashcardUpdateCard !== "function")) {
+      setError("Kart güncelleme API bağlantısı hazır değil.");
+      return;
+    }
+    if (!isEditing && (!api || typeof api.flashcardCreateCard !== "function")) {
       setError("Kart oluşturma API bağlantısı hazır değil.");
       return;
     }
@@ -1389,26 +1431,31 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
       deck,
       tags,
       status,
-      origin: "human",
-      synthesize_audio: synthesizeAudio,
+      ...(isEditing ? {} : { origin: "human", synthesize_audio: synthesizeAudio }),
     };
 
     saving = true;
     refs.submitBtn.disabled = true;
     refs.submitBtn.textContent = "Kaydediliyor…";
     try {
-      const res = await api.flashcardCreateCard(payload);
+      const res = isEditing
+        ? await api.flashcardUpdateCard(editingCardId, payload)
+        : await api.flashcardCreateCard(payload);
       const card = res?.card || res;
-      safeNotify(toast, `Kart "${deck}" destesine eklendi.`, "action");
-      onSent?.(card, payload);
+      safeNotify(
+        toast,
+        isEditing ? "Kart güncellendi." : `Kart "${deck}" destesine eklendi.`,
+        "action",
+      );
+      onSent?.(card, payload, { mode: isEditing ? "edit" : "create" });
       close();
     } catch (err) {
-      setError(err?.message || "Kart oluşturulamadı.");
+      setError(err?.message || (isEditing ? "Kart güncellenemedi." : "Kart oluşturulamadı."));
     } finally {
       saving = false;
       if (refs.submitBtn) {
         refs.submitBtn.disabled = false;
-        refs.submitBtn.textContent = "Karta Dönüştür";
+        refs.submitBtn.textContent = editingCardId ? "Değişiklikleri Kaydet" : "Karta Dönüştür";
       }
     }
   }
@@ -1419,6 +1466,11 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
     lastFocus = typeof document !== "undefined" && document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
+
+    editingCardId = null;
+    if (titleEl) titleEl.textContent = "Fiş Yap (FSRS-6 Kartı)";
+    if (refs.submitBtn) refs.submitBtn.textContent = "Karta Dönüştür";
+    if (refs.ttsCheckWrap) refs.ttsCheckWrap.hidden = false;
 
     const defaults = inferCardDefaults({ selectedText, fullLine, notePath, noteTitle });
     cardType = defaults.cardType || "cloze_production";
@@ -1436,6 +1488,41 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
     refs.tagsInput.value = defaults.tags.join(", ");
     refs.statusSel.value = "active";
     refs.ttsCheck.checked = true;
+
+    syncTypeUI();
+    updateClozePreview();
+    backdrop.hidden = false;
+    refs.promptInput.focus();
+  }
+
+  function openEdit(card) {
+    if (!card || !card.id) return;
+    ensureDom();
+    if (!backdrop) return;
+    lastFocus = typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+
+    editingCardId = String(card.id);
+    const c = card.content && typeof card.content === "object" ? card.content : {};
+    cardType = CARD_TYPE_META[card.card_type] ? card.card_type : "chunk_context";
+    setError("");
+
+    if (titleEl) titleEl.textContent = "Kartı Düzenle";
+    if (refs.submitBtn) refs.submitBtn.textContent = "Değişiklikleri Kaydet";
+    if (refs.ttsCheckWrap) refs.ttsCheckWrap.hidden = true;
+
+    refs.promptInput.value = c.prompt_tr || "";
+    refs.clozeInput.value = c.cloze_sentence || "";
+    refs.englishInput.value = c.english || "";
+    refs.targetInput.value = c.target || "";
+    refs.targetInput.dataset.touched = "1";
+    refs.hintInput.value = c.hint || "";
+    refs.noteInput.value = c.note || "";
+    refs.originInput.value = c.origin_error || "";
+    refs.deckInput.value = card.deck || "Genel";
+    refs.tagsInput.value = Array.isArray(card.tags) ? card.tags.join(", ") : "";
+    refs.statusSel.value = card.status || "active";
 
     syncTypeUI();
     updateClozePreview();
@@ -1468,6 +1555,7 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
 
   return {
     open,
+    openEdit,
     close,
     isOpen: () => Boolean(backdrop && !backdrop.hidden),
     destroy,
@@ -1476,14 +1564,34 @@ export function createFlashcardSenderModal({ api, toast, onSent } = {}) {
 
 // ---------------------------------------------------------------- 3. Blok 1A — FSRS-6 Isınma Çekmecesi
 
-export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
+const CARD_STATUS_LABELS = Object.freeze({
+  active: "Aktif",
+  suspended: "Askıda",
+  inbox: "Gelen",
+  archived: "Arşiv",
+});
+
+export function createFsrsWarmupDrawer({
+  api,
+  toast,
+  kokoro,
+  onEditCard,
+  onCreateCard,
+  onConfirm,
+  onCardsMutated,
+} = {}) {
   let hostRef = null;
   let drawerEl = null;
   let statsEl = null;
+  let modePillEl = null;
+  let studyTabBtn = null;
+  let manageTabBtn = null;
   let bodyEl = null;
+  let footEl = null;
   let cardAudioEl = null;
 
   let opened = false;
+  let activeTab = "study"; // "study" | "manage"
   let loading = false;
   let submitting = false;
   let flipped = false;
@@ -1492,7 +1600,23 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
   let currentQueueKind = null;
   let currentPreviews = {};
   let summary = null;
+  let modeInfo = null;
   let destroyed = false;
+
+  // Kartlarım (yönetim) sekmesi durumu
+  let manageMounted = false;
+  let manageLoading = false;
+  let manageError = "";
+  let manageSeq = 0;
+  let cardsList = [];
+  let decksList = [];
+  const manageFilters = { q: "", deck: "", status: "active" };
+  let searchTimer = null;
+  let manageSearchInput = null;
+  let manageDeckSel = null;
+  let manageStatusSel = null;
+  let manageCountEl = null;
+  let manageListEl = null;
 
   function ensureCardAudio() {
     if (cardAudioEl || typeof Audio === "undefined") return cardAudioEl;
@@ -1502,11 +1626,12 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
   }
 
   function stopCardAudio() {
-    if (!cardAudioEl) return;
-    try {
-      cardAudioEl.pause();
-      cardAudioEl.currentTime = 0;
-    } catch { /* yoksay */ }
+    if (cardAudioEl) {
+      try {
+        cardAudioEl.pause();
+        cardAudioEl.currentTime = 0;
+      } catch { /* yoksay */ }
+    }
   }
 
   function playAudioSource(url, fallbackText = "") {
@@ -1529,6 +1654,51 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     }
   }
 
+  async function askConfirm({ title, message, confirmLabel = "Sil", danger = true }) {
+    if (typeof onConfirm === "function") {
+      return Boolean(await onConfirm({ title, message, confirmLabel, cancelLabel: "Vazgeç", danger }));
+    }
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      return window.confirm(message || title);
+    }
+    return true;
+  }
+
+  function renderModePill() {
+    if (!modePillEl) return;
+    if (!modeInfo) {
+      modePillEl.hidden = true;
+      return;
+    }
+    modePillEl.hidden = false;
+    if (modeInfo.mode === "local") {
+      modePillEl.textContent = "Yerleşik Kasa";
+      modePillEl.title = "Kartlar bu kasanın .murekkep/cards.json dosyasında saklanır (FSRS-6 yerleşik).";
+      modePillEl.dataset.mode = "local";
+    } else if (modeInfo.mode === "http" || modeInfo.mode === "cli") {
+      modePillEl.textContent = "flashcard.db";
+      modePillEl.title = modeInfo.mode === "http"
+        ? "Harici Flashcard uygulamasıyla canlı senkronize (HTTP)."
+        : "Harici Flashcard veritabanıyla doğrudan senkronize (CLI).";
+      modePillEl.dataset.mode = "external";
+    } else {
+      modePillEl.hidden = true;
+    }
+  }
+
+  async function refreshStatus() {
+    if (!api || typeof api.flashcardStatus !== "function") return null;
+    try {
+      const res = await api.flashcardStatus();
+      if (destroyed) return null;
+      modeInfo = res || null;
+      renderModePill();
+      return modeInfo;
+    } catch {
+      return modeInfo;
+    }
+  }
+
   function renderStats() {
     if (!statsEl) return;
     statsEl.textContent = "";
@@ -1540,6 +1710,82 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
       el("span", "fc-stat-pill mono", `Tekrar: ${due}`),
       el("span", "fc-stat-pill mono", `Yeni: ${nw}`),
     );
+  }
+
+  function syncTabsUI() {
+    const isStudy = activeTab === "study";
+    if (studyTabBtn) {
+      studyTabBtn.classList.toggle("is-active", isStudy);
+      studyTabBtn.setAttribute("aria-selected", isStudy ? "true" : "false");
+    }
+    if (manageTabBtn) {
+      manageTabBtn.classList.toggle("is-active", !isStudy);
+      manageTabBtn.setAttribute("aria-selected", !isStudy ? "true" : "false");
+    }
+    if (footEl) {
+      footEl.textContent = isStudy
+        ? "Kısayollar: Space çevir · R dinle · 1 Tekrar · 2 Bildim · Esc kapat"
+        : "Kartları arayabilir, düzenleyebilir, askıya alabilir veya silebilirsiniz · Esc kapat";
+    }
+  }
+
+  function setTab(nextTab) {
+    const normalized = nextTab === "manage" ? "manage" : "study";
+    if (activeTab === normalized && ((normalized === "study" && !manageMounted) || (normalized === "manage" && manageMounted))) {
+      return;
+    }
+    activeTab = normalized;
+    syncTabsUI();
+    if (activeTab === "study") {
+      manageMounted = false;
+      void loadNext();
+    } else {
+      stopCardAudio();
+      mountManageView();
+      void loadManageData();
+    }
+  }
+
+  async function toggleCardStatus(card, targetStatus) {
+    if (!card?.id || !api || typeof api.flashcardSetStatus !== "function") return;
+    try {
+      await api.flashcardSetStatus(card.id, targetStatus);
+      const label = targetStatus === "suspended" ? "askıya alındı" : "aktifleştirildi";
+      safeNotify(toast, `Kart ${label}.`, "action");
+      onCardsMutated?.();
+      if (activeTab === "manage") {
+        await Promise.all([loadManageData(), refreshBadge()]);
+      } else {
+        await loadNext();
+      }
+    } catch (err) {
+      safeNotify(toast, err?.message || "Kart durumu güncellenemedi.", "error");
+    }
+  }
+
+  async function removeCard(card) {
+    if (!card?.id || !api || typeof api.flashcardDeleteCard !== "function") return;
+    const c = card.content && typeof card.content === "object" ? card.content : {};
+    const preview = truncateText(c.english || c.cloze_sentence || c.target || c.prompt_tr || card.id, 64);
+    const ok = await askConfirm({
+      title: "Kartı kalıcı olarak sil",
+      message: `"${preview}" kartı ve tekrar geçmişi kalıcı olarak silinsin mi?`,
+      confirmLabel: "Sil",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.flashcardDeleteCard(card.id);
+      safeNotify(toast, "Kart silindi.", "action");
+      onCardsMutated?.();
+      if (activeTab === "manage") {
+        await Promise.all([loadManageData(), refreshBadge()]);
+      } else {
+        await loadNext();
+      }
+    } catch (err) {
+      safeNotify(toast, err?.message || "Kart silinemedi.", "error");
+    }
   }
 
   function buildRatingButton(keyNum, label, ratingVal, cls) {
@@ -1556,7 +1802,8 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
   }
 
   function renderCard() {
-    if (!bodyEl) return;
+    if (!bodyEl || activeTab !== "study") return;
+    manageMounted = false;
     bodyEl.textContent = "";
 
     if (loading) {
@@ -1566,12 +1813,17 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
 
     if (!currentCard) {
       const done = el("div", "fc-warmup-done");
-      done.appendChild(el("h3", "fc-done-title", "Bugünkü FSRS ısınması tamam"));
+      const totalKnown = Number(summary?.reviewed_today ?? 0) + Number(summary?.new_available ?? 0) + Number(summary?.due_reviews ?? 0);
+      const isEmptyDeck = totalKnown === 0 && Number(summary?.remaining_today ?? 0) === 0;
+      done.appendChild(
+        el("h3", "fc-done-title", isEmptyDeck ? "Henüz bekleyen kart yok" : "Bugünkü FSRS ısınması tamam"),
+      );
       const revCount = Number(summary?.reviewed_today ?? 0);
       const streak = Number(summary?.streak_days ?? 0);
       const meta = [];
       if (revCount > 0) meta.push(`Bugün: ${revCount} tekrar`);
       if (streak > 0) meta.push(`Seri: ${streak} gün`);
+      if (isEmptyDeck) meta.push("Yeni kart ekleyebilir veya notlardan seçili metni fiş yapabilirsiniz.");
       if (meta.length) done.appendChild(el("p", "fc-done-meta mono", meta.join(" · ")));
       const doneActions = el("div", "fc-done-actions");
       if (Number(summary?.new_available ?? 0) > 0) {
@@ -1579,7 +1831,15 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
         extraBtn.addEventListener("click", () => { void loadNext({ allowExtraNew: true }); });
         doneActions.appendChild(extraBtn);
       }
-      const closeBtn = makeButton("mini-btn primary", "Kapat");
+      if (typeof onCreateCard === "function") {
+        const addBtn = makeButton("mini-btn primary", "+ Yeni Kart");
+        addBtn.addEventListener("click", () => { onCreateCard(); });
+        doneActions.appendChild(addBtn);
+      }
+      const manageBtn = makeButton("mini-btn", "Kartlarım");
+      manageBtn.addEventListener("click", () => { setTab("manage"); });
+      doneActions.appendChild(manageBtn);
+      const closeBtn = makeButton("mini-btn", "Kapat");
       closeBtn.addEventListener("click", close);
       doneActions.appendChild(closeBtn);
       done.appendChild(doneActions);
@@ -1600,6 +1860,24 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     if (card.deck) metaRow.appendChild(el("span", "fc-deck-badge", card.deck));
     metaRow.appendChild(el("span", "fc-type-badge", typeMeta.short));
     if (queueLabel) metaRow.appendChild(el("span", "fc-queue-badge", queueLabel));
+
+    const inlineActs = el("div", "fc-card-inline-acts");
+    if (typeof onEditCard === "function") {
+      const editBtn = makeButton("mini-btn fc-inline-btn", "Düzenle", { title: "Bu kartı düzenle" });
+      editBtn.addEventListener("click", () => { onEditCard(card); });
+      inlineActs.appendChild(editBtn);
+    }
+    if (api && typeof api.flashcardSetStatus === "function") {
+      const suspBtn = makeButton("mini-btn fc-inline-btn", "Askıya Al", { title: "Kartı tekrar kuyruğundan geçici olarak çıkar" });
+      suspBtn.addEventListener("click", () => { void toggleCardStatus(card, "suspended"); });
+      inlineActs.appendChild(suspBtn);
+    }
+    if (api && typeof api.flashcardDeleteCard === "function") {
+      const delBtn = makeButton("mini-btn fc-inline-btn is-danger", "Sil", { title: "Kartı kalıcı olarak sil" });
+      delBtn.addEventListener("click", () => { void removeCard(card); });
+      inlineActs.appendChild(delBtn);
+    }
+    if (inlineActs.childNodes.length) metaRow.appendChild(inlineActs);
     wrap.appendChild(metaRow);
 
     // ÖN YÜZ — origin_error asla gösterilmez; image_vocab için Türkçe çeviri ASLA gösterilmez!
@@ -1695,7 +1973,8 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
   }
 
   function renderError(msg) {
-    if (!bodyEl) return;
+    if (!bodyEl || activeTab !== "study") return;
+    manageMounted = false;
     bodyEl.textContent = "";
     const box = el("div", "fc-warmup-error");
     box.appendChild(el("p", "", msg || "FSRS kuyruğu yüklenemedi."));
@@ -1703,6 +1982,251 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     retry.addEventListener("click", () => { void loadNext(); });
     box.appendChild(retry);
     bodyEl.appendChild(box);
+  }
+
+  // ---- Kartlarım (Yönetim) Sekmesi ----
+
+  function syncDeckSelect() {
+    if (!manageDeckSel) return;
+    const prev = manageFilters.deck;
+    manageDeckSel.textContent = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "Tüm desteler";
+    manageDeckSel.appendChild(allOpt);
+    const seen = new Set();
+    for (const d of decksList) {
+      const name = typeof d === "string" ? d : (d?.deck || d?.name || "");
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const opt = document.createElement("option");
+      opt.value = name;
+      const count = typeof d === "object" && d?.total != null ? ` (${d.total})` : "";
+      opt.textContent = `${name}${count}`;
+      manageDeckSel.appendChild(opt);
+    }
+    if (prev && !seen.has(prev)) {
+      const opt = document.createElement("option");
+      opt.value = prev;
+      opt.textContent = prev;
+      manageDeckSel.appendChild(opt);
+    }
+    manageDeckSel.value = prev;
+  }
+
+  function mountManageView() {
+    if (!bodyEl) return;
+    if (manageMounted && manageListEl && manageListEl.isConnected) return;
+    bodyEl.textContent = "";
+
+    const wrap = el("div", "fc-manage-wrap");
+
+    const bar = el("div", "fc-manage-bar");
+    manageSearchInput = document.createElement("input");
+    manageSearchInput.type = "search";
+    manageSearchInput.className = "fc-manage-search";
+    manageSearchInput.placeholder = "Kartlarda ara (İngilizce, Türkçe, not, etiket)…";
+    manageSearchInput.value = manageFilters.q;
+    manageSearchInput.setAttribute("aria-label", "Kartlarda ara");
+    manageSearchInput.addEventListener("input", () => {
+      manageFilters.q = manageSearchInput.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => { void loadManageCards(); }, 180);
+    });
+
+    manageDeckSel = document.createElement("select");
+    manageDeckSel.className = "fc-manage-select";
+    manageDeckSel.setAttribute("aria-label", "Deste filtresi");
+    manageDeckSel.addEventListener("change", () => {
+      manageFilters.deck = manageDeckSel.value;
+      void loadManageCards();
+    });
+
+    manageStatusSel = document.createElement("select");
+    manageStatusSel.className = "fc-manage-select";
+    manageStatusSel.setAttribute("aria-label", "Durum filtresi");
+    for (const [val, lbl] of [
+      ["active", "Aktif"],
+      ["suspended", "Askıda"],
+      ["inbox", "Gelen Kutusu"],
+      ["archived", "Arşiv"],
+      ["all", "Tümü"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      manageStatusSel.appendChild(opt);
+    }
+    manageStatusSel.value = manageFilters.status;
+    manageStatusSel.addEventListener("change", () => {
+      manageFilters.status = manageStatusSel.value;
+      void loadManageCards();
+    });
+
+    bar.append(manageSearchInput, manageDeckSel, manageStatusSel);
+    manageCountEl = el("div", "fc-manage-meta mono", "");
+    manageListEl = el("div", "fc-manage-list");
+    manageListEl.setAttribute("role", "list");
+
+    wrap.append(bar, manageCountEl, manageListEl);
+    bodyEl.appendChild(wrap);
+    manageMounted = true;
+    syncDeckSelect();
+    renderManageList();
+  }
+
+  function renderManageList() {
+    if (!manageListEl || !manageCountEl) return;
+    const modeNote = modeInfo?.mode === "local"
+      ? " · Yerleşik kasa deposu"
+      : (modeInfo?.mode === "http" || modeInfo?.mode === "cli" ? " · flashcard.db ile ortak" : "");
+
+    manageListEl.textContent = "";
+
+    if (manageLoading) {
+      manageCountEl.textContent = `Kartlar yükleniyor…${modeNote}`;
+      manageListEl.appendChild(el("p", "fc-warmup-state", "Kart listesi alınıyor…"));
+      return;
+    }
+
+    if (manageError) {
+      manageCountEl.textContent = `Liste alınamadı${modeNote}`;
+      const errBox = el("div", "fc-warmup-error");
+      errBox.appendChild(el("p", "", manageError));
+      const retry = makeButton("mini-btn", "Tekrar Dene");
+      retry.addEventListener("click", () => { void loadManageData(); });
+      errBox.appendChild(retry);
+      manageListEl.appendChild(errBox);
+      return;
+    }
+
+    manageCountEl.textContent = `${cardsList.length} kart${modeNote}`;
+
+    if (!cardsList.length) {
+      const empty = el("div", "fc-manage-empty");
+      const hasFilter = Boolean(manageFilters.q.trim() || manageFilters.deck || manageFilters.status !== "active");
+      empty.appendChild(el("p", "fc-warmup-state", hasFilter ? "Bu filtreye uyan kart bulunamadı." : "Henüz kart eklenmemiş."));
+      if (typeof onCreateCard === "function") {
+        const addBtn = makeButton("mini-btn primary", "+ Yeni Kart Ekle");
+        addBtn.addEventListener("click", () => { onCreateCard(); });
+        empty.appendChild(addBtn);
+      }
+      manageListEl.appendChild(empty);
+      return;
+    }
+
+    for (const card of cardsList) {
+      const c = card.content && typeof card.content === "object" ? card.content : {};
+      const typeMeta = CARD_TYPE_META[card.card_type] || { short: card.card_type || "Kart" };
+      const primaryText = c.english || c.cloze_sentence || c.target || c.prompt_tr || "(İçeriksiz kart)";
+      const secondaryText = c.prompt_tr && c.prompt_tr !== primaryText ? c.prompt_tr : (c.note || "");
+
+      const row = el("div", "fc-manage-row");
+      row.setAttribute("role", "listitem");
+      if (card.status && card.status !== "active") row.dataset.status = card.status;
+
+      const main = el("div", "fc-manage-main");
+      main.appendChild(el("div", "fc-manage-front", primaryText));
+      if (secondaryText) {
+        main.appendChild(el("div", "fc-manage-tr", secondaryText));
+      }
+
+      const badges = el("div", "fc-manage-badges");
+      if (card.deck) badges.appendChild(el("span", "fc-deck-badge", card.deck));
+      badges.appendChild(el("span", "fc-type-badge", typeMeta.short));
+      if (card.status && card.status !== "active") {
+        badges.appendChild(el("span", `fc-status-pill is-${card.status}`, CARD_STATUS_LABELS[card.status] || card.status));
+      }
+      const reps = Number(card.fsrs?.reps ?? card.reps ?? 0);
+      if (reps > 0) {
+        badges.appendChild(el("span", "fc-queue-badge mono", `${reps} tekrar`));
+      }
+      if (Array.isArray(card.tags) && card.tags.length) {
+        for (const tag of card.tags.slice(0, 3)) {
+          badges.appendChild(el("span", "fc-tag-pill mono", `#${tag}`));
+        }
+      }
+      main.appendChild(badges);
+
+      const acts = el("div", "fc-manage-actions");
+      const speakText = c.audio_text || c.english || c.target || "";
+      if (card.audio_url || (kokoro && speakText)) {
+        const listenBtn = makeButton("mini-btn fc-inline-btn", "Dinle", { title: "Seslendir" });
+        listenBtn.addEventListener("click", () => { playAudioSource(card.audio_url, speakText); });
+        acts.appendChild(listenBtn);
+      }
+      if (typeof onEditCard === "function") {
+        const editBtn = makeButton("mini-btn fc-inline-btn", "Düzenle", { title: "Kartı düzenle" });
+        editBtn.addEventListener("click", () => { onEditCard(card); });
+        acts.appendChild(editBtn);
+      }
+      if (api && typeof api.flashcardSetStatus === "function") {
+        const isSuspended = card.status === "suspended" || card.status === "archived";
+        const toggleBtn = makeButton(
+          "mini-btn fc-inline-btn",
+          isSuspended ? "Aktifleştir" : "Askıya Al",
+          { title: isSuspended ? "Tekrar kuyruğuna geri al" : "Geçici olarak askıya al" },
+        );
+        toggleBtn.addEventListener("click", () => {
+          void toggleCardStatus(card, isSuspended ? "active" : "suspended");
+        });
+        acts.appendChild(toggleBtn);
+      }
+      if (api && typeof api.flashcardDeleteCard === "function") {
+        const delBtn = makeButton("mini-btn fc-inline-btn is-danger", "Sil", { title: "Kalıcı olarak sil" });
+        delBtn.addEventListener("click", () => { void removeCard(card); });
+        acts.appendChild(delBtn);
+      }
+
+      row.append(main, acts);
+      manageListEl.appendChild(row);
+    }
+  }
+
+  async function loadManageCards() {
+    if (!api || typeof api.flashcardListCards !== "function") {
+      manageError = "Kart listeleme API bağlantısı hazır değil.";
+      renderManageList();
+      return;
+    }
+    const seq = ++manageSeq;
+    manageLoading = true;
+    manageError = "";
+    renderManageList();
+    try {
+      const statusParam = manageFilters.status === "all" ? "" : manageFilters.status;
+      const res = await api.flashcardListCards({
+        status: statusParam,
+        deck: manageFilters.deck,
+        q: manageFilters.q.trim(),
+        limit: 200,
+      });
+      if (destroyed || seq !== manageSeq) return;
+      cardsList = Array.isArray(res?.cards) ? res.cards : [];
+      manageLoading = false;
+      renderManageList();
+    } catch (err) {
+      if (destroyed || seq !== manageSeq) return;
+      manageLoading = false;
+      manageError = err?.message || "Kartlar yüklenemedi.";
+      renderManageList();
+    }
+  }
+
+  async function loadManageData() {
+    const tasks = [loadManageCards()];
+    if (api && typeof api.flashcardDecks === "function") {
+      tasks.push(
+        api.flashcardDecks()
+          .then((res) => {
+            if (destroyed) return;
+            decksList = Array.isArray(res?.decks) ? res.decks : [];
+            syncDeckSelect();
+          })
+          .catch(() => { /* deste listesi isteğe bağlı */ }),
+      );
+    }
+    await Promise.all(tasks);
   }
 
   function flip() {
@@ -1760,6 +2284,7 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     try {
       await api.flashcardReview({ cardId: currentCard.id, rating, durationMs });
       submitting = false;
+      onCardsMutated?.();
       await loadNext();
       drawerEl?.focus({ preventScroll: true });
     } catch (err) {
@@ -1778,6 +2303,7 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
       close();
       return;
     }
+    if (activeTab !== "study") return;
     if (e.code === "Space" || e.key === " ") {
       if (currentCard) {
         e.preventDefault();
@@ -1809,28 +2335,58 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     drawerEl.hidden = true;
     drawerEl.tabIndex = -1;
     drawerEl.setAttribute("role", "region");
-    drawerEl.setAttribute("aria-label", "Blok 1A FSRS-6 Isınma Çekmecesi");
+    drawerEl.setAttribute("aria-label", "FSRS-6 Kartlar ve Isınma Çekmecesi");
 
     const head = el("div", "fc-warmup-head");
     const titleWrap = el("div", "fc-warmup-title-wrap");
-    titleWrap.appendChild(el("strong", "fc-warmup-title", "Blok 1A — FSRS-6 Isınma"));
+    titleWrap.appendChild(el("strong", "fc-warmup-title", "Kartlar"));
+
+    const tabs = el("div", "fc-drawer-tabs");
+    tabs.setAttribute("role", "tablist");
+    studyTabBtn = makeButton("fc-drawer-tab is-active", "Isınma");
+    studyTabBtn.setAttribute("role", "tab");
+    studyTabBtn.setAttribute("aria-selected", "true");
+    studyTabBtn.addEventListener("click", () => { setTab("study"); });
+
+    manageTabBtn = makeButton("fc-drawer-tab", "Kartlarım");
+    manageTabBtn.setAttribute("role", "tab");
+    manageTabBtn.setAttribute("aria-selected", "false");
+    manageTabBtn.addEventListener("click", () => { setTab("manage"); });
+    tabs.append(studyTabBtn, manageTabBtn);
+    titleWrap.appendChild(tabs);
+
     statsEl = el("div", "fc-warmup-stats");
     titleWrap.appendChild(statsEl);
 
+    modePillEl = el("span", "fc-mode-pill mono", "");
+    modePillEl.hidden = true;
+    titleWrap.appendChild(modePillEl);
+
     const headActions = el("div", "fc-warmup-head-actions");
-    const refreshBtn = makeButton("mini-btn fc-refresh-btn", "Yenile", { title: "Kartı yenile" });
-    refreshBtn.addEventListener("click", () => { void loadNext(); });
-    const closeBtn = makeButton("icon-btn fc-warmup-close", "×", { ariaLabel: "Isınma çekmecesini kapat" });
+    if (typeof onCreateCard === "function") {
+      const addBtn = makeButton("mini-btn primary fc-new-card-btn", "+ Yeni Kart", { title: "Yeni FSRS-6 kartı oluştur" });
+      addBtn.addEventListener("click", () => { onCreateCard(); });
+      headActions.appendChild(addBtn);
+    }
+    const refreshBtn = makeButton("mini-btn fc-refresh-btn", "Yenile", { title: "Görünümü yenile" });
+    refreshBtn.addEventListener("click", () => {
+      void refreshStatus();
+      if (activeTab === "manage") void Promise.all([loadManageData(), refreshBadge()]);
+      else void loadNext();
+    });
+    const closeBtn = makeButton("icon-btn fc-warmup-close", "×", { ariaLabel: "Kartlar çekmecesini kapat" });
     closeBtn.addEventListener("click", close);
     headActions.append(refreshBtn, closeBtn);
     head.append(titleWrap, headActions);
 
     bodyEl = el("div", "fc-warmup-body");
-    const foot = el("div", "fc-warmup-foot mono", "Kısayollar: Space çevir · R dinle · 1 Tekrar · 2 Bildim");
+    footEl = el("div", "fc-warmup-foot mono", "");
 
-    drawerEl.append(head, bodyEl, foot);
+    drawerEl.append(head, bodyEl, footEl);
     drawerEl.addEventListener("keydown", onKeyDown);
+    syncTabsUI();
     renderStats();
+    renderModePill();
     return drawerEl;
   }
 
@@ -1844,14 +2400,36 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
     return node;
   }
 
-  function open() {
+  function open(tab = "study") {
     const node = ensureDom();
     if (!node) return;
     if (!node.parentNode && hostRef) hostRef.appendChild(node);
     opened = true;
+    activeTab = tab === "manage" ? "manage" : "study";
     node.hidden = false;
+    syncTabsUI();
     node.focus({ preventScroll: true });
-    void loadNext();
+    void refreshStatus();
+    if (activeTab === "manage") {
+      mountManageView();
+      void Promise.all([loadManageData(), refreshBadge()]);
+    } else {
+      manageMounted = false;
+      void loadNext();
+    }
+  }
+
+  function openManage() {
+    open("manage");
+  }
+
+  async function refreshIfOpen() {
+    if (!opened) return;
+    if (activeTab === "manage") {
+      await Promise.all([loadManageData(), refreshBadge()]);
+    } else {
+      await loadNext();
+    }
   }
 
   function close() {
@@ -1862,11 +2440,12 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
 
   function toggle() {
     if (opened) close();
-    else open();
+    else open("study");
   }
 
   function destroy() {
     destroyed = true;
+    clearTimeout(searchTimer);
     close();
     drawerEl?.removeEventListener("keydown", onKeyDown);
     drawerEl?.remove();
@@ -1877,10 +2456,12 @@ export function createFsrsWarmupDrawer({ api, toast, kokoro } = {}) {
   return {
     mount,
     open,
+    openManage,
     close,
     toggle,
     isOpen: () => opened,
     refreshBadge,
+    refreshIfOpen,
     loadNext,
     destroy,
   };

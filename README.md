@@ -16,8 +16,8 @@ bağlantılar, görseller, çizimler ve `.canvas` haritaları çalışmaya devam
 ## Gereksinimler
 
 - **Node.js 18 veya üzeri** (Node 20 ile geliştirildi ve test edildi).
-- npm bağımlılığı yoktur; `npm install` gerekmez.
-- İsteğe bağlı: Kartlar / `FSRS-6` ve yerel `Kokoro-82M` TTS entegrasyonu için `FLASHCARD_DIR` veya `FLASHCARD_URL`.
+- npm bağımlılığı yoktur; `npm install` gerekmez. Harici uygulama olmadan yerleşik `FSRS-6` kart motoru ve tarayıcı `Web Speech API` telaffuzu ile doğrudan çalışır.
+- İsteğe bağlı: Harici Flashcard veritabanı (`flashcard.db`) ve yerel `Kokoro-82M` TTS ile ortak kullanım için `FLASHCARD_DIR` veya `FLASHCARD_URL`.
 
 ## Çalıştırma
 
@@ -54,9 +54,9 @@ FLASHCARD_URL=http://127.0.0.1:8765 npm start
 
 ```bash
 npm test                  # test:api && test:markdown && test:modules
-npm run test:api          # Backend entegrasyon & güvenlik testleri (test-api.mjs — 52 test)
+npm run test:api          # Backend entegrasyon & güvenlik testleri (test-api.mjs — 53 test)
 npm run test:markdown     # Markdown roundtrip testleri (public/markdown.test.mjs — 42 test)
-npm run test:modules      # Modül/birim testleri (test-modules.mjs — 23 test)
+npm run test:modules      # Modül/birim testleri (test-modules.mjs — 25 test)
 ```
 
 Testler geçici bir kasa dizini, izole rastgele port ve Flashcard köprüsü için
@@ -87,7 +87,8 @@ npm run archive:restore -- --yes --code-only    # yalnızca kod geri yükleme (v
 │   ├── index-cache.js             # Artımlı bellek içi VaultIndex + fs.watch
 │   ├── vault-insights.js          # Aktivite ısı haritası, açık görev merkezi, sağlık denetçisi, sürüm geçmişi
 │   ├── activity.js                # Günlük yazma etkinliği ve seri (streak) kaydı
-│   ├── flashcard-bridge.js        # Mürekkep ↔ Flashcard (FSRS-6 + Kokoro-82M) çift modlu köprü
+│   ├── flashcard-bridge.js        # Hibrit Kartlar köprüsü (harici HTTP/CLI + yerleşik FSRS-6 yedeği)
+│   ├── flashcard-local.js         # Sıfır bağımlılıklı yerleşik FSRS-6 kart deposu (.murekkep/cards.json)
 │   ├── markdown.js                # Frontmatter, başlık/etiket, Türkçe arama ve wikilink yeniden yazımı
 │   ├── youtube.js                 # YouTube URL ayrıştırma + oEmbed istemcisi
 │   ├── link-preview.js            # IP pinning, SSRF korumalı ve toplam süreli Open Graph önizleme
@@ -120,9 +121,9 @@ npm run archive:restore -- --yes --code-only    # yalnızca kod geri yükleme (v
 │   ├── launch-murekkep.sh         # Başlatıcı (sağlık kontrolü, xdg-open, log rotasyonu)
 │   ├── stop-murekkep.sh           # Durdurucu
 │   └── run-server.sh              # Sunucu sarmalayıcısı
-├── test-api.mjs                   # Backend entegrasyon ve güvenlik testleri (52 test)
+├── test-api.mjs                   # Backend entegrasyon ve güvenlik testleri (53 test)
 ├── public/markdown.test.mjs       # Markdown roundtrip testleri (42 test)
-├── test-modules.mjs               # Birim ve güvenlik testleri (23 test)
+├── test-modules.mjs               # Birim ve güvenlik testleri (25 test)
 ├── vault/                         # Varsayılan not kasası
 ├── ARCHITECTURE.md                # Mimari, güvenlik ve tam API sözleşmesi
 └── README.md
@@ -146,7 +147,7 @@ npm run archive:restore -- --yes --code-only    # yalnızca kod geri yükleme (v
 - **Çizim Tahtası & Not Üstü Mürekkep:** Excalidraw benzeri tam ekran vektör stüdyosu (`O(1)` aktif çizim katmanı + RDP nokta sadeleştirme) ve doğrudan not sayfası üzerinde çizim (`/api/ink`).
 
 ### Dil Öğrenme, Medya ve Teknik Notlar
-- **Mürekkep ↔ Kartlar (`FSRS-6` + yerel `Kokoro-82M` TTS):** Seçili metni `Alt+R` ile yerel Kokoro mini çubuğunda seslendirin, tek tıkla `Fiş Yap` modalıyla `FSRS-6` kartına dönüştürün (`→`/`->` hata satırları otomatik `7 Darboğaz` destesine ve `origin_error` alanına ayrılır), Blok 1A ısınma çekmecesinde çalışın.
+- **Hibrit Kartlar (`FSRS-6` + `Kokoro-82M` / Web Speech):** Mürekkep içinden doğrudan kart ekleyin, listeleyin, deste/duruma göre filtreleyin, düzenleyin, askıya alın, silin ve Blok 1A ısınma çekmecesinde çalışın. Harici Flashcard uygulaması kuruluysa (`~/flashcard`) aynı `flashcard.db` ve yerel `Kokoro-82M` ile ortak çalışır (harici uygulama ayrı olarak da kullanılabilir); kurulu değilse kasa içindeki `.murekkep/cards.json` yerleşik `FSRS-6` deposu ve tarayıcı `Web Speech API` otomatik devreye girer. Seçili metni `Alt+R` ile seslendirin veya `Fiş Yap` modalıyla karta dönüştürün (`→`/`->` hata satırları otomatik `7 Darboğaz` destesine ve `origin_error` alanına ayrılır).
 - **Ses, Dikte & Chorusing Laboratuvarı:** A–B döngü, 4/8/12 hedef tur sayacı, turlar arası nefes süresi, lazy dalga formu, diske yazılmayan geçici gölgeleme A/B kıyaslama, dikte klavye kısayolları, kelime bazlı dikte diff (`-s`/`-ed`/`-ing`, artikel ve edat ipuçları), çalışma kâğıdı şeridi ve başlıklardaki `(15 dk)` ifadelerinden otomatik blok zamanlayıcılar.
 - **MathML & Kod Vurgulama:** Saf tarayıcı MathML (`$x^2 + 1$`, `$$\frac{a}{b}$$` — `$100`, `$12.50`, `$50 ve $70`, `$100-$200` para birimleri matematik sayılmaz) ve JS/Python/Bash/JSON/CSS/HTML/SQL/Markdown için hafif token vurgulama.
 - **Mini YouTube Oynatıcı:** Sayfa içi `youtube-nocookie.com` yüzen mini oynatıcı ve `Alt+T` ile `[▶ 04:32](...)` zaman damgalı not ekleme.

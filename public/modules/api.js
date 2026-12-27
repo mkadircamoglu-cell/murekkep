@@ -370,6 +370,34 @@ export const api = {
     body: JSON.stringify(payload || {}),
     timeoutMs: 45000,
   }),
+  flashcardDecks: () => requestJson("/api/flashcard/decks", { timeoutMs: 20000 }),
+  flashcardListCards: ({ status = "all", cardType = "all", deck = "all", q = "", limit = 200 } = {}) => {
+    const qs = new URLSearchParams();
+    if (status && status !== "all") qs.set("status", status);
+    if (cardType && cardType !== "all") qs.set("cardType", cardType);
+    if (deck && deck !== "all") qs.set("deck", deck);
+    if (q) qs.set("q", q);
+    if (limit) qs.set("limit", String(limit));
+    const s = qs.toString();
+    return requestJson(s ? `/api/flashcard/cards?${s}` : "/api/flashcard/cards", { timeoutMs: 25000 });
+  },
+  flashcardGetCard: (cardId) => requestJson(`/api/flashcard/card/${encodeURIComponent(String(cardId))}`, { timeoutMs: 20000 }),
+  flashcardUpdateCard: (cardId, payload) => requestJson(`/api/flashcard/card/${encodeURIComponent(String(cardId))}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {}),
+    timeoutMs: 45000,
+  }),
+  flashcardSetStatus: (cardId, status) => requestJson(`/api/flashcard/card/${encodeURIComponent(String(cardId))}/status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+    timeoutMs: 20000,
+  }),
+  flashcardDeleteCard: (cardId) => requestJson(`/api/flashcard/card/${encodeURIComponent(String(cardId))}`, {
+    method: "DELETE",
+    timeoutMs: 20000,
+  }),
   flashcardTts: (payload) => requestJson("/api/flashcard/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

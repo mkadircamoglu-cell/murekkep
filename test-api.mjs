@@ -1889,10 +1889,113 @@ try {
       assert(createV2.ok, `ikinci kasa oluşturma ${JSON.stringify(createV2)}`);
 
       const afterSwitch = await fetch(`${fBase}/api/prefs`).then((r) => r.json());
-      assert(afterSwitch.ok && afterSwitch.prefs.features.flashcardBridge === false && afterSwitch.prefs.features.tradingPack === false, `kasa geçişi sonrası global features korunmalı: ${JSON.stringify(afterSwitch)}`);
+      assert(afterSwitch.ok && afterSwitch.prefs.features.flashcardBridge === false && afterSwitch.prefs.features.tradingPack === false, `kasa geçişi sonrası global features korunmalı: ${afterSwitch}`);
     } finally {
       await new Promise((r) => { fSrv.close(r); fSrv.closeIdleConnections?.(); });
       fs.rmSync(featTmp, { recursive: true, force: true });
+    }
+  });
+
+  await test('Hibrit Kartlar: yerleşik FSRS-6 deposu tam CRUD, tekrar, durum ve CSRF koruması', async () => {
+    const locTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'murekkep-fclocal-'));
+    const locVault = path.join(locTmp, 'vault');
+    const locReg = path.join(locTmp, 'config', 'vaults.json');
+    fs.mkdirSync(locVault, { recursive: true });
+    const locSrv = startServer({
+      port: 0,
+      host: '127.0.0.1',
+      vaultDir: locVault,
+      registryPath: locReg,
+      flashcardOptions: { forceLocal: true },
+    });
+    await new Promise((r) => (locSrv.listening ? r() : locSrv.once('listening', r)));
+    const locBase = `http://127.0.0.1:${locSrv.address().port}`;
+    try {
+      const st = await fetch(`${locBase}/api/flashcard/status`).then((r) => r.json());
+      assert(st.ok && st.available === true && st.mode === 'local' && st.browserTtsFallback === true, `local status: ${JSON.stringify(st)}`);
+
+      const cr = await fetch(`${locBase}/api/flashcard/card`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          card_type: 'cloze_production',
+          deck: 'İngilizce',
+          tags: ['speaking', 'b2'],
+          content: {
+            prompt_tr: 'Şuna bağlı olmak',
+            cloze_sentence: 'It {{depends on}} the weather.',
+            english: 'It depends on the weather.',
+            target: 'depends on',
+          },
+        }),
+      });
+      assert(cr.status === 201, `local create status ${cr.status}`);
+      const crJson = await cr.json();
+      assert(crJson.ok && crJson.card.id, `local create body ${JSON.stringify(crJson)}`);
+      const cardId = crJson.card.id;
+
+      const decks = await fetch(`${locBase}/api/flashcard/decks`).then((r) => r.json());
+      assert(decks.ok && decks.decks.some((d) => d.deck === 'İngilizce' && d.total === 1), `local decks ${JSON.stringify(decks)}`);
+
+      const list = await fetch(`${locBase}/api/flashcard/cards?status=active&q=${encodeURIComponent('depends')}`).then((r) => r.json());
+      assert(list.ok && list.cards.length === 1 && list.cards[0].id === cardId, `local list ${JSON.stringify(list)}`);
+
+      const one = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}`).then((r) => r.json());
+      assert(one.ok && one.card.id === cardId, `local get one ${JSON.stringify(one)}`);
+
+      const upd = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deck: 'İş İngilizcesi', content: { note: 'Güncel not' } }),
+      }).then((r) => r.json());
+      assert(upd.ok && upd.card.deck === 'İş İngilizcesi' && upd.card.content.note === 'Güncel not', `local patch ${JSON.stringify(upd)}`);
+
+      const nxt = await fetch(`${locBase}/api/flashcard/next`).then((r) => r.json());
+      assert(nxt.ok && nxt.card?.id === cardId && nxt.previews?.['3']?.label, `local next ${JSON.stringify(nxt)}`);
+
+      const rev = await fetch(`${locBase}/api/flashcard/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardId, rating: 3, durationMs: 2100 }),
+      }).then((r) => r.json());
+      assert(rev.ok && rev.card.fsrs.reps === 1, `local review ${JSON.stringify(rev)}`);
+
+      const susp = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'suspended' }),
+      }).then((r) => r.json());
+      assert(susp.ok && susp.card.status === 'suspended', `local status change ${JSON.stringify(susp)}`);
+
+      // Yerleşik modda Kokoro 503 kokoro_unavailable dönmeli (istemci Web Speech API'ye düşer)
+      const tts = await fetch(`${locBase}/api/flashcard/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'Hello' }),
+      });
+      const ttsJson = await tts.json();
+      assert(tts.status === 503 && ttsJson.code === 'kokoro_unavailable', `local tts fallback ${tts.status} ${JSON.stringify(ttsJson)}`);
+
+      // Geçersiz kart kimliği ve CSRF engeli
+      const badId = await fetch(`${locBase}/api/flashcard/card/..%2Fevil`);
+      assert(badId.status === 400, `invalid cardId ${badId.status}`);
+      const csrfDel = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}`, {
+        method: 'DELETE',
+        headers: { Origin: 'https://evil.example' },
+      });
+      assert(csrfDel.status === 403, `local delete csrf ${csrfDel.status}`);
+
+      // Kalıcı silme
+      const del = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}`, {
+        method: 'DELETE',
+      }).then((r) => r.json());
+      assert(del.ok && del.deleted === true, `local delete ${JSON.stringify(del)}`);
+
+      const afterDel = await fetch(`${locBase}/api/flashcard/card/${encodeURIComponent(cardId)}`);
+      assert(afterDel.status === 404, `deleted card 404 beklenirdi: ${afterDel.status}`);
+    } finally {
+      await new Promise((r) => { locSrv.close(r); locSrv.closeIdleConnections?.(); });
+      fs.rmSync(locTmp, { recursive: true, force: true });
     }
   });
 } catch (err) {

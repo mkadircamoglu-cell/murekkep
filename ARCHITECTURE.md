@@ -17,7 +17,7 @@ alanıdır.
 |---|---|---|
 | HTTP Sunucusu | `server.js` | API yönlendirme, CSRF/Host/CSP/RFC 5987, streaming upload, `ETag`/`304`, HTTP `Range` (`206`), SSE (`/api/events`), statik servis |
 | Kasa & İçgörü Motoru | `lib/vault.js`, `lib/vaults.js`, `lib/index-cache.js`, `lib/vault-insights.js`, `lib/activity.js` | Atomik CRUD, `baseMtime` çakışma kontrolü, artımlı `VaultIndex` + `fs.watch`, çoklu kasa, günlük/yarına bırak, aktivite ısı haritası, açık görevler, denetçi, sürüm geçmişi (20 snapshot), SHA-256 tekilleştirme, `trash-meta.json` + `ink-trash` |
-| Köprüler & Ayrıştırıcılar | `lib/markdown.js`, `lib/flashcard-bridge.js`, `lib/link-preview.js`, `lib/youtube.js`, `lib/mime.js` | Türkçe arama/wikilink yeniden yazımı, `FSRS-6` + `Kokoro-82M` çift modlu köprü (FastAPI HTTP + güvenli Python/CLI yedeği + `mockTransport`), SSRF korumalı Open Graph önizleme, YouTube oEmbed |
+| Köprüler & Ayrıştırıcılar | `lib/markdown.js`, `lib/flashcard-bridge.js`, `lib/flashcard-local.js`, `lib/link-preview.js`, `lib/youtube.js`, `lib/mime.js` | Türkçe arama/wikilink yeniden yazımı, hibrit 3 katmanlı `FSRS-6` + `Kokoro-82M` köprüsü (harici FastAPI HTTP → Python/CLI → yerleşik `.murekkep/cards.json` + `mockTransport`), SSRF korumalı Open Graph önizleme, YouTube oEmbed |
 | Ortak Çekirdek | `public/markdown-shared.js` | Backend ve frontend ortak `foldTr` (NFD `\u0307` temizliği), `foldWikiTr` (`I`/`İ` ayrımı), `stripCR`, `locateFrontmatter`, `isFenceLine`/`isFenceClosingLine` |
 | Ana Kabuk & Editörler | `public/index.html`, `public/theme-boot.js`, `public/style.css`, `public/app.js`, `public/editor.js`, `public/markdown.js`, `public/database.js`, `public/canvas.js`, `public/drawing.js`, `public/audio.js`, `public/pets.js` | 9 tema + özel arka plan, yerel `WOFF2` fontlar (`public/fonts/`), blok editörü, `murekkep-db`, JSON Canvas v1.0 & Graph View, Excalidraw & not üstü mürekkep, ses kayıt, piksel dostlar |
 | ES Modül Alt Sistemleri | `public/modules/{api,features,toast,a11y,study-lab,math-highlight,youtube-player,workspace-panels}.js` | API/çakışma yönetimi, modül aç/kapat & hazır profiller (`Ctrl+,`), bildirimler, Focus Trap/ARIA, Kokoro/FSRS-6/Chorusing/Dikte/Çalışma şeridi, MathML & kod vurgulama, mini YouTube oynatıcı, Aktivite/Görevler/Denetçi/Geçmiş/Split-Pane/Hover önizleme |
@@ -103,13 +103,17 @@ alanıdır.
 - `GET|HEAD /api/history?path=...(&id=...)` — not sürüm listesi veya tek snapshot okuma
 - `POST /api/history/restore` — seçili snapshot'ı geri yükler
 
-### Mürekkep ↔ Flashcard (`FSRS-6` + `Kokoro-82M`) Köprüsü (`lib/flashcard-bridge.js`)
-- `GET|HEAD /api/flashcard/status` — köprü modu, sağlık ve ses listesi
+### Hibrit Kartlar (`FSRS-6` + `Kokoro-82M` / Yerleşik Depo) (`lib/flashcard-bridge.js`, `lib/flashcard-local.js`)
+- `GET|HEAD /api/flashcard/status` — etkin motor modu (`http` / `cli` / `local`), sağlık, ses listesi ve `browserTtsFallback`
 - `GET|HEAD /api/flashcard/summary` — günlük tekrar/yeni/kalan özeti
 - `GET|HEAD /api/flashcard/next` — sıradaki kart + FSRS aralık önizlemeleri (`allowExtraNew`)
 - `POST /api/flashcard/review` — kart değerlendirme (`cardId`, `rating`, `durationMs`)
-- `POST /api/flashcard/card` — yeni kart oluşturma (`201`, isteğe bağlı Kokoro sentezi)
-- `POST /api/flashcard/tts` — yerel `Kokoro-82M` ses sentezi
+- `GET|HEAD /api/flashcard/decks` — deste listesi ve kart sayıları
+- `GET|HEAD /api/flashcard/cards` — kart listeleme & Türkçe arama (`status`, `cardType`, `deck`, `q`, `limit`)
+- `POST /api/flashcard/card` — yeni kart oluşturma (`201`, harici modda isteğe bağlı Kokoro sentezi)
+- `GET|HEAD|PATCH|PUT|DELETE /api/flashcard/card/:id` — tekil kart okuma, düzenleme ve kalıcı silme
+- `POST /api/flashcard/card/:id/status` — kart durum geçişi (`active` / `suspended` / `inbox` / `archived`)
+- `POST /api/flashcard/tts` — yerel `Kokoro-82M` ses sentezi (yerleşik modda `503 kokoro_unavailable`, istemci `Web Speech API` yedeğine düşer)
 - `GET|HEAD /api/flashcard/digest?days=7` — haftalık özet
 - `GET|HEAD /api/flashcard/media/<audio|images>/<file>` — `Range`/`ETag` destekli medya servisi (`private, max-age=3600`)
 
@@ -136,6 +140,6 @@ alanıdır.
 npm test                  # test:api && test:markdown && test:modules
 ```
 
-- `test-api.mjs` (`52` entegrasyon testi): CRUD, `baseMtime` `409`, CSRF/Host/RFC 5987, `ETag`/`304`, `Range` `206`, streaming `413`, `VaultIndex`, günlük/yarına bırak, aktivite, görevler, denetçi & SHA-256 `dedupe=1`, sürüm geçmişi, `trash-meta.json`/`ink-trash`, global `features` modül tercihleri, mock Flashcard köprüsü.
+- `test-api.mjs` (`53` entegrasyon testi): CRUD, `baseMtime` `409`, CSRF/Host/RFC 5987, `ETag`/`304`, `Range` `206`, streaming `413`, `VaultIndex`, günlük/yarına bırak, aktivite, görevler, denetçi & SHA-256 `dedupe=1`, sürüm geçmişi, `trash-meta.json`/`ink-trash`, global `features` modül tercihleri, mock ve yerleşik yerel (`forceLocal`) hibrit Flashcard köprüsü.
 - `public/markdown.test.mjs` (`42` test): blok/satır içi/tablo/callout/details/frontmatter/code fence roundtrip.
-- `test-modules.mjs` (`23` test): `link-preview` SSRF/fallback, `markdown-shared`/`lib/markdown` Türkçe hizalama & Setext H2, `database` (`parseNum`, CSV roundtrip, performans metrikleri, `normalizeDbData`), `drawing` (`simplifyPointsRDP`), `study-lab` (`computeWordDiff`, zamanlayıcı, hata/kart çıkarımı), `canvas` (`canvasToMarkdown`), `math-highlight` (para birimi ayrımı, MathML XSS kaçışı, `tokenizeCode` roundtrip), `youtube-player` (`parseYouTubeTime`, `formatTimestamp`), `workspace-panels` (`computeLineDiff`), `features` (16 modül kataloğu, `normalizeFeatures`, hazır profiller ve `detectActivePreset`).
+- `test-modules.mjs` (`25` test): `link-preview` SSRF/fallback, `markdown-shared`/`lib/markdown` Türkçe hizalama & Setext H2, `database` (`parseNum`, CSV roundtrip, performans metrikleri, `normalizeDbData`), `drawing` (`simplifyPointsRDP`), `study-lab` (`computeWordDiff`, zamanlayıcı, hata/kart çıkarımı), `canvas` (`canvasToMarkdown`), `math-highlight` (para birimi ayrımı, MathML XSS kaçışı, `tokenizeCode` roundtrip), `youtube-player` (`parseYouTubeTime`, `formatTimestamp`), `workspace-panels` (`computeLineDiff`), `features` (16 modül kataloğu, `normalizeFeatures`, hazır profiller ve `detectActivePreset`), `flashcard-local` (`scheduleFsrs`, `buildRatingPreviews`, yerel kasa CRUD/Türkçe arama/tekrar/digest).

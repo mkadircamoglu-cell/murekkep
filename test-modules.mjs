@@ -655,3 +655,119 @@ test("features: katalog, normalizeFeatures, profiller ve detectActivePreset tuta
   assert.equal(minimal.features.versionHistory, true);
   assert.equal(minimal.features.mathAndCodeHighlight, true);
 });
+
+// ---------------------------------------------------------------- lib/flashcard-local.js
+
+test("flashcard-local: scheduleFsrs, buildRatingPreviews ve formatIntervalLabel tutarlı çalışır", () => {
+  const {
+    scheduleFsrs,
+    buildRatingPreviews,
+    formatIntervalLabel,
+  } = require("./lib/flashcard-local.js");
+
+  const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
+  const initial = { state: "new", stability: 0, difficulty: 5, reps: 0, lapses: 0, due_at: null, last_review_at: null };
+
+  const again = scheduleFsrs(initial, 1, nowMs);
+  assert.equal(again.fsrs.state, "learning");
+  assert.equal(again.fsrs.reps, 1);
+  assert.equal(again.fsrs.lapses, 1);
+  assert.ok(again.interval_days > 0 && again.interval_days < 0.05);
+
+  const good1 = scheduleFsrs(initial, 3, nowMs);
+  assert.equal(good1.fsrs.state, "review");
+  assert.equal(good1.fsrs.reps, 1);
+  assert.equal(good1.fsrs.lapses, 0);
+  assert.ok(good1.interval_days >= 1);
+
+  const laterMs = nowMs + good1.interval_days * 86400 * 1000;
+  const good2 = scheduleFsrs(good1.fsrs, 3, laterMs);
+  assert.ok(good2.interval_days > good1.interval_days, "ikinci başarılı tekrarda aralık uzamalı");
+  assert.equal(good2.fsrs.reps, 2);
+
+  const easy = scheduleFsrs(initial, 4, nowMs);
+  assert.ok(easy.interval_days >= good1.interval_days);
+
+  const previews = buildRatingPreviews({ fsrs: initial }, nowMs);
+  assert.ok(previews["1"].label && previews["3"].label);
+  assert.equal(formatIntervalLabel(1), "1 gün");
+  assert.equal(formatIntervalLabel(45), "1.5 ay");
+  assert.equal(formatIntervalLabel(10 / (24 * 60)), "10 dk");
+});
+
+test("flashcard-local: yerel kasa deposunda CRUD, Türkçe arama, tekrar ve digest çalışır", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { createLocalFlashcardStore } = require("./lib/flashcard-local.js");
+
+  const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), "murekkep-fc-local-"));
+  try {
+    const store = createLocalFlashcardStore({ getVaultDir: () => tmpVault });
+
+    assert.equal(store.getSummary().total_active, 0);
+    assert.equal(store.getNextCard().card, null);
+
+    const c1 = store.createCard({
+      card_type: "cloze_production",
+      deck: "İngilizce",
+      tags: ["B2", "phrasal"],
+      content: {
+        prompt_tr: "Şuna bağlı olmak",
+        cloze_sentence: "It {{depends on}} the timing.",
+        english: "It depends on the timing.",
+        target: "depends on",
+      },
+    });
+    assert.ok(typeof c1.id === "string" && c1.id.length >= 6);
+    assert.equal(c1.deck, "İngilizce");
+
+    const c2 = store.createCard({
+      card_type: "chunk_context",
+      deck: "Günlük",
+      tags: ["speaking"],
+      content: {
+        prompt_tr: "Mantıklı gelmek",
+        english: "That makes sense.",
+        target: "makes sense",
+      },
+    });
+
+    const decks = store.listDecks();
+    assert.equal(decks.length, 2);
+
+    const trSearch = store.listCards({ q: "İNGİLİZCE" });
+    assert.equal(trSearch.length, 1);
+    assert.equal(trSearch[0].id, c1.id);
+
+    const updated = store.updateCard(c1.id, {
+      deck: "İş İngilizcesi",
+      content: { note: "Önemli kalıp" },
+      tags: ["B2", "business"],
+    });
+    assert.equal(updated.deck, "İş İngilizcesi");
+    assert.equal(updated.content.note, "Önemli kalıp");
+    assert.equal(updated.content.target, "depends on", "kısmi içerik yaması diğer alanları korumalı");
+
+    const next1 = store.getNextCard();
+    assert.ok(next1.card && next1.previews["1"] && next1.previews["3"]);
+
+    const rev = store.submitReview({ cardId: next1.card.id, rating: 3, durationMs: 1800 });
+    assert.equal(rev.rating, 3);
+    assert.equal(rev.card.fsrs.reps, 1);
+
+    const digest = store.getDigest(7);
+    assert.equal(digest.reviews_count, 1);
+
+    const susp = store.setCardStatus(c2.id, "suspended");
+    assert.equal(susp.status, "suspended");
+    assert.equal(store.listCards({ status: "suspended" }).length, 1);
+
+    const del = store.deleteCard(c2.id);
+    assert.equal(del.deleted, true);
+    assert.equal(store.getCard(c2.id), null);
+    assert.ok(fs.existsSync(path.join(tmpVault, ".murekkep", "cards.json")));
+  } finally {
+    fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});

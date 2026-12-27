@@ -5443,6 +5443,232 @@ textarea.canvas-node-text {
   font-size: 11px;
 }
 
+/* Kartlar çekmecesi: Sekmeler, mod rozeti ve Kartlarım yönetimi */
+.fc-drawer-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  flex-shrink: 0;
+}
+.fc-drawer-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.fc-drawer-tab:hover {
+  color: var(--ink);
+  background: var(--paper-2);
+}
+.fc-drawer-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.fc-mode-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.fc-mode-pill[data-mode="external"] {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  color: var(--accent);
+}
+.fc-card-inline-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.fc-inline-btn {
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 550;
+}
+.fc-inline-btn.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+}
+.fc-inline-btn.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+.fc-manage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fc-manage-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.fc-manage-search {
+  flex: 1 1 210px;
+  min-width: 160px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+}
+.fc-manage-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.fc-manage-select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  max-width: 185px;
+}
+.fc-manage-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.fc-manage-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.fc-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.fc-manage-list::-webkit-scrollbar {
+  width: 6px;
+}
+.fc-manage-list::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
+}
+.fc-manage-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 10px;
+}
+.fc-manage-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  transition: border-color 0.14s ease;
+}
+.fc-manage-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+.fc-manage-row[data-status="suspended"],
+.fc-manage-row[data-status="archived"] {
+  opacity: 0.78;
+}
+.fc-manage-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fc-manage-front {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.fc-manage-tr {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.35;
+  word-break: break-word;
+}
+.fc-manage-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.fc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink-2);
+}
+.fc-status-pill.is-suspended {
+  border-color: color-mix(in srgb, var(--warn, #f59e0b) 45%, var(--line));
+  color: var(--warn, #d97706);
+}
+.fc-status-pill.is-archived {
+  color: var(--ink-3);
+}
+.fc-tag-pill {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.fc-manage-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+@media (max-width: 680px) {
+  .fc-manage-row {
+    flex-direction: column;
+  }
+  .fc-manage-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .fc-card-inline-acts {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
 /* Chorusing A–B döngü şeridi, dalga formu ve gölgeleme */
 .ab-bar {
   margin-top: 8px;

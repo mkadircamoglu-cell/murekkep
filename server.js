@@ -420,7 +420,10 @@ function createApp(options) {
   const snapshotMinIntervalMs = Number.isFinite(opts.snapshotMinIntervalMs) && opts.snapshotMinIntervalMs >= 0
     ? opts.snapshotMinIntervalMs
     : insights.DEFAULT_SNAPSHOT_MIN_INTERVAL_MS;
-  const flashcardBridge = opts.flashcardBridge || createFlashcardBridge(opts.flashcardOptions);
+  const flashcardBridge = opts.flashcardBridge || createFlashcardBridge({
+    ...(opts.flashcardOptions && typeof opts.flashcardOptions === 'object' ? opts.flashcardOptions : {}),
+    getVaultDir: () => registry.getActiveVaultDir(),
+  });
 
   // Canlı tarayıcılar arası senkronizasyon (SSE)
   const sseClients = new Set();
@@ -1443,11 +1446,66 @@ function createApp(options) {
       return sendJson(req, res, 200, payload);
     }
 
+    if (pathname === '/api/flashcard/decks') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const decks = await flashcardBridge.listDecks();
+      return sendJson(req, res, 200, { ok: true, decks });
+    }
+
+    if (pathname === '/api/flashcard/cards') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const status = url.searchParams.get('status') || 'all';
+      const cardType = url.searchParams.get('cardType') || url.searchParams.get('card_type') || 'all';
+      const deck = url.searchParams.get('deck') || 'all';
+      const q = url.searchParams.get('q') || '';
+      const limitRaw = url.searchParams.get('limit');
+      const limit = limitRaw ? Number(limitRaw) : 200;
+      const cards = await flashcardBridge.listCards({ status, cardType, deck, q, limit });
+      return sendJson(req, res, 200, { ok: true, cards });
+    }
+
     if (pathname === '/api/flashcard/card') {
       if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
       const body = await readJsonBody(req, MAX_JSON_SMALL);
       const card = await flashcardBridge.createCard(body);
       return sendJson(req, res, 201, { ok: true, card });
+    }
+
+    if (pathname.startsWith('/api/flashcard/card/')) {
+      const rest = pathname.slice('/api/flashcard/card/'.length);
+      const parts = rest.split('/').filter(Boolean);
+      if (!parts.length || parts.length > 2) {
+        return sendError(req, res, 400, 'invalid_card_id', 'Geçersiz kart yolu');
+      }
+      let cardId;
+      try {
+        cardId = decodeURIComponent(parts[0]);
+      } catch {
+        return sendError(req, res, 400, 'invalid_card_id', 'Geçersiz kart kimliği');
+      }
+      if (parts.length === 2 && parts[1] === 'status') {
+        if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+        const body = await readJsonBody(req, MAX_JSON_SMALL);
+        const card = await flashcardBridge.setCardStatus(cardId, body.status);
+        return sendJson(req, res, 200, { ok: true, card });
+      }
+      if (parts.length === 1) {
+        if (isRead) {
+          const card = await flashcardBridge.getCard(cardId);
+          return sendJson(req, res, 200, { ok: true, card });
+        }
+        if (method === 'PATCH' || method === 'PUT') {
+          const body = await readJsonBody(req, MAX_JSON_SMALL);
+          const card = await flashcardBridge.updateCard(cardId, body);
+          return sendJson(req, res, 200, { ok: true, card });
+        }
+        if (method === 'DELETE') {
+          const result = await flashcardBridge.deleteCard(cardId);
+          return sendJson(req, res, 200, { ok: true, ...result });
+        }
+        return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      }
+      return sendError(req, res, 404, 'not_found', 'API ucu bulunamadı');
     }
 
     if (pathname === '/api/flashcard/tts') {

@@ -1527,6 +1527,21 @@ const fsrsWarmupDrawer = createFsrsWarmupDrawer({
   api,
   toast,
   kokoro: kokoroPlayer,
+  onEditCard(card) {
+    flashcardModal.openEdit(card);
+  },
+  onCreateCard() {
+    flashcardModal.open({
+      notePath: state.current?.path || "",
+      noteTitle: state.current?.title || "",
+    });
+  },
+  onConfirm(opts) {
+    return showConfirm(opts);
+  },
+  onCardsMutated() {
+    void refreshWarmupBadge();
+  },
 });
 if (els.fsrsWarmupSlot) {
   const drawerNode = fsrsWarmupDrawer.mount(els.fsrsWarmupSlot);
@@ -1548,6 +1563,7 @@ const flashcardModal = createFlashcardSenderModal({
   toast,
   onSent() {
     void refreshWarmupBadge();
+    void fsrsWarmupDrawer.refreshIfOpen();
   },
 });
 
@@ -3637,7 +3653,8 @@ function getQuickCommands(q) {
       { kind: "cmd", id: "split-pane-open", label: "Yan Yana Referans Not Aç", iconName: "columns", hint: "Alt+Tık", keys: "yan yana referans split pane karsilastir cift pencere", run: () => { openNotePicker((p) => { void openSplit(p); }); } },
     ] : []),
     ...(isFeatureEnabled("flashcardBridge") ? [
-      { kind: "cmd", id: "fsrs-warmup", label: "Kartlar: FSRS-6 Günlük Isınma", iconName: "cards", hint: "Blok 1A", keys: "kartlar fsrs isinma warmup tekrar flashcard blok 1a", run: () => { fsrsWarmupDrawer.open(); } },
+      { kind: "cmd", id: "fsrs-warmup", label: "Kartlar: FSRS-6 Günlük Isınma", iconName: "cards", hint: "Blok 1A", keys: "kartlar fsrs isinma warmup tekrar flashcard blok 1a", run: () => { fsrsWarmupDrawer.open("study"); } },
+      { kind: "cmd", id: "fsrs-manage", label: "Kartlar: Kartlarımı Yönet (Ekle / Düzenle / Sil)", iconName: "cards", hint: "Yönet", keys: "kartlar yonetim liste ekle duzenle sil askiya al flashcard deste", run: () => { fsrsWarmupDrawer.openManage(); } },
       { kind: "cmd", id: "fsrs-send", label: "Kartlar: Seçili Metinden Fiş Yap", iconName: "cards", hint: "Fiş", keys: "kartlar fis yap flashcard secili metin cloze gonder", run: () => { const sel = editor.getSelectedOrActiveText(); flashcardModal.open({ selectedText: sel.selectedText, fullLine: sel.fullLine, notePath: state.current?.path || "", noteTitle: state.current?.title || "" }); } },
       { kind: "cmd", id: "kokoro-speak", label: "Kokoro-82M ile Seslendir", iconName: "mic", hint: "Alt+R", keys: "kokoro seslendir tts dinle oku telaffuz ses", run: () => { const sel = editor.getSelectedOrActiveText(); const txt = (sel.selectedText || sel.fullLine || "").trim(); if (txt) void kokoroPlayer.speak(txt); else toast("Seslendirilecek metin seçin veya bir bloğa odaklanın.", "warn"); } },
     ] : []),
