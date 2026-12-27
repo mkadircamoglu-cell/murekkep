@@ -1,6 +1,17 @@
 // markdown.js — Kayıpsız Markdown okuma/yazma + güvenli yardımcılar.
 // Bu modül DOM'a dokunmaz; yalnızca ham metin <-> blok modeli dönüşümü yapar.
 
+import {
+  foldTr,
+  foldWikiTr,
+  stripCR,
+  locateFrontmatter,
+  isFenceLine,
+  isFenceClosingLine,
+} from "./markdown-shared.js";
+
+export { foldTr, foldWikiTr };
+
 let _uid = 0;
 export function uid() {
   _uid += 1;
@@ -24,28 +35,6 @@ function decodeLocalAudioHref(href) {
   try { h = decodeURIComponent(h); } catch (_) { /* olduğu gibi kullan */ }
   if (!isAudioName(h)) return null;
   return h;
-}
-
-/** Türkçe-duyarsız arama için katlama: i/İ/ı/I hepsi "i" olur. */
-export function foldTr(str) {
-  return String(str || "")
-    .toLocaleLowerCase("tr-TR")
-    .replace(/[ı]/g, "i")
-    .replace(/[̇]/g, "i")
-    .trim();
-}
-
-/**
- * Wikilink kimliği için Türkçe-duyarlı katlama. Aramadaki geniş "i"
- * eşleşmesinden farklı olarak I→ı, İ→i yapar; böylece "Ilık" ile "ilik"
- * aynı hedef sanılmaz. Harf büyüklüğü farkı yine eşleşir.
- */
-export function foldWikiTr(str) {
-  return String(str || "")
-    .replace(/İ/g, "i")
-    .replace(/I/g, "ı")
-    .toLocaleLowerCase("tr-TR")
-    .trim();
 }
 
 export function isSafeUrl(url) {
@@ -145,19 +134,12 @@ export function youtubeThumb(videoId, quality = "hqdefault") {
 export function parseFrontmatter(content) {
   const text = String(content || "");
   if (!text) return { frontmatter: "", body: text };
-  const lines = text.split("\n");
-  const opens = lines[0].replace(/^\uFEFF/, "").replace(/\r$/, "").trim() === "---";
-  if (!opens) return { frontmatter: "", body: text };
-  let close = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    const t = lines[i].replace(/\r$/, "").trim();
-    if (t === "---" || t === "...") { close = i; break; }
-  }
-  if (close === -1) return { frontmatter: "", body: text };
-  let fm = lines.slice(0, close + 1).join("\n");
-  fm += close + 1 < lines.length ? "\n" : "";
+  const loc = locateFrontmatter(text);
+  if (!loc.has) return { frontmatter: "", body: text };
+  let fm = loc.lines.slice(0, loc.closeIndex + 1).join("\n");
+  fm += loc.closeIndex + 1 < loc.lines.length ? "\n" : "";
   if (!fm.endsWith("\n")) fm += "\n";
-  const body = lines.slice(close + 1).join("\n");
+  const body = loc.lines.slice(loc.closeIndex + 1).join("\n");
   // Kapanış satırından sonra kalan ilk \n zaten fm'e eklendi; body ondan sonrası.
   return { frontmatter: fm, body };
 }
@@ -414,20 +396,33 @@ function classifyLine(line) {
   return null;
 }
 
+function isPipeEscaped(str, idx) {
+  let bs = 0;
+  for (let k = idx - 1; k >= 0 && str[k] === "\\"; k -= 1) bs += 1;
+  return bs % 2 === 1;
+}
+
 function splitTableRow(line) {
   let s = String(line || "").trim();
   if (!s.includes("|")) return null;
   if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  if (s.endsWith("|") && !isPipeEscaped(s, s.length - 1)) s = s.slice(0, -1);
   const cells = [];
   let buf = "";
   let inCode = false;
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
-    if (ch === "\\" && i + 1 < s.length && s[i + 1] === "|") {
-      buf += "\\|";
-      i += 1;
-      continue;
+    if (ch === "\\" && i + 1 < s.length) {
+      if (s[i + 1] === "\\") {
+        buf += "\\\\";
+        i += 1;
+        continue;
+      }
+      if (s[i + 1] === "|") {
+        buf += "|";
+        i += 1;
+        continue;
+      }
     }
     if (ch === "`") {
       inCode = !inCode;
@@ -539,16 +534,15 @@ function parseDetailsBlock(lines, startIdx) {
     const raw = lines[j];
     const t = raw.trimEnd();
     if (fence) {
-      const closeFence = t.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
-      if (closeFence && closeFence[1][0] === fence.char && closeFence[1].length >= fence.length) {
+      if (isFenceClosingLine(t, fence)) {
         fence = null;
       }
       collected.push(raw);
       continue;
     }
-    const openFence = t.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (openFence && (openFence[1][0] !== "`" || !openFence[2].includes("`"))) {
-      fence = { char: openFence[1][0], length: openFence[1].length };
+    const openFence = isFenceLine(t);
+    if (openFence) {
+      fence = openFence;
       collected.push(raw);
       continue;
     }
@@ -894,7 +888,10 @@ function blockToMarkdown(block, numberedIndex, ctx = {}) {
     }
     case "table": {
       const cols = Math.max(1, (block.headers || []).length);
-      const cellStr = (v) => String(v ?? "").replace(/\r?\n/g, " ").trim();
+      const cellStr = (v) => String(v ?? "")
+        .replace(/\r?\n/g, " ")
+        .trim()
+        .replace(/(\\*)\|/g, (m, bs) => (bs.length % 2 === 1 ? m : `${bs}\\|`));
       const headers = Array.from({ length: cols }, (_, idx) => cellStr(block.headers?.[idx] ?? ""));
       const aligns = Array.from({ length: cols }, (_, idx) => {
         const a = block.aligns?.[idx] || "";
@@ -1023,19 +1020,6 @@ export function rewriteWikiTargets(text, oldNames, newName) {
     return -1;
   }
 
-  // Backtick fence info string'i backtick içeremez; aksi halde satır fence
-  // değil, satır içi kod örneğidir (parseBlocks ile aynı kural).
-  function fenceOpening(line) {
-    const m = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (!m) return null;
-    if (m[1][0] === "`" && m[2].includes("`")) return null;
-    return { char: m[1][0], length: m[1].length };
-  }
-
-  function fenceClosing(line) {
-    return line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
-  }
-
   const lines = String(text || "").split("\n");
 
   function isQuoteLine(line) {
@@ -1046,14 +1030,13 @@ export function rewriteWikiTargets(text, oldNames, newName) {
   // içinde ara; boş satır veya yeni blok sınırı kod aralığını bitirir.
   // Ardışık > satırları parseBlocks'ta tek alıntı bloğudur.
   function closesOnLaterLine(fromLine, run) {
-    const openingQuote = isQuoteLine(lines[fromLine].endsWith("\r")
-      ? lines[fromLine].slice(0, -1) : lines[fromLine]);
+    const openingQuote = isQuoteLine(stripCR(lines[fromLine]));
     for (let j = fromLine + 1; j < lines.length; j += 1) {
-      const l = lines[j].endsWith("\r") ? lines[j].slice(0, -1) : lines[j];
+      const l = stripCR(lines[j]);
       if (!l.trim()) return false;
       const quoted = isQuoteLine(l);
       if (quoted !== openingQuote) return false;
-      if (!quoted && (fenceOpening(l) || fenceClosing(l) || classifyLine(l))) return false;
+      if (!quoted && (isFenceLine(l) || classifyLine(l))) return false;
       if (findTickClose(l, 0, run) !== -1) return true;
     }
     return false;
@@ -1117,15 +1100,14 @@ export function rewriteWikiTargets(text, oldNames, newName) {
   const out = [];
   for (let li = 0; li < lines.length; li += 1) {
     const rawLine = lines[li];
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const line = stripCR(rawLine);
     if (fence) {
-      const close = fenceClosing(line);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      if (isFenceClosingLine(line, fence)) fence = null;
       out.push(rawLine);
       inlineRun = 0;
       continue;
     }
-    const open = fenceOpening(line);
+    const open = isFenceLine(line);
     if (open) {
       fence = open;
       out.push(rawLine);

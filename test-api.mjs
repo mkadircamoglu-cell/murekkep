@@ -190,6 +190,11 @@ try {
       byI.json.notes.some((n) => n.path === createdPath),
       'FİKİR (İ→i) eşleşmedi',
     );
+    const byFold = await api('GET', `/api/index?q=${encodeURIComponent('toplanti')}`);
+    assert(
+      byFold.json.notes.some((n) => n.path === createdPath),
+      'toplanti (i↔ı) eşleşmedi',
+    );
     assert(byHeading.json.tags.includes('proje'), `tags: ${byHeading.json.tags}`);
     assert(byHeading.json.tags.includes('fikir'), 'fikir tag yok');
   });
@@ -1522,6 +1527,373 @@ try {
     const events = fs.readFileSync(jsonlPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert(events.some((e) => e.type === 'todo.added' && e.text === 'Kapanış görevi'), `SIGTERM todo.added boşaltmadı: ${JSON.stringify(events)}`);
     assert(events.some((e) => e.type === 'note.edited' && e.note === c.note.path), `SIGTERM note.edited boşaltmadı: ${JSON.stringify(events)}`);
+  });
+
+  await test('Faz 1: notFound (404), Türkçe Content-Disposition, CSRF port ve Host (DNS Rebinding) koruması', async () => {
+    // 1.1: Yarının günlük dosyası yokken PATCH/DELETE 500 değil 404 dönmeli
+    const futureDate = '2099-05-01';
+    const pMissing = await jsonPost('PATCH', '/api/journal/tomorrow', { date: futureDate, index: 0, text: 'x' });
+    assert(pMissing.status === 404 && pMissing.json.code === 'note_not_found', `PATCH missing tomorrow ${pMissing.status} ${pMissing.text}`);
+    const dMissing = await api('DELETE', `/api/journal/tomorrow?date=${futureDate}&index=0`);
+    assert(dMissing.status === 404 && dMissing.json.code === 'note_not_found', `DELETE missing tomorrow ${dMissing.status} ${dMissing.text}`);
+
+    // 1.2: Türkçe adlı aktif dosya indirme (Content-Disposition RFC 5987, ERR_INVALID_CHAR olmamalı)
+    const trHtmlName = 'şablon özeti.html';
+    const up = await api('POST', `/api/upload?name=${encodeURIComponent(trHtmlName)}`, {
+      headers: { 'Content-Type': 'text/html' },
+      body: Buffer.from('<h1>Merhaba</h1>', 'utf8'),
+    });
+    assert(up.status === 201, `tr html upload ${up.status}`);
+    const dl = await api('GET', `/api/assets/${encodeURIComponent(up.json.asset.name)}`);
+    assert(dl.status === 200, `tr html fetch ${dl.status}`);
+    const cd = dl.headers.get('content-disposition') || '';
+    assert(cd.includes('attachment') && cd.includes("filename*=UTF-8''"), `RFC 5987 eksik: ${cd}`);
+
+    // 1.3: CSRF port uyumsuzluğu & Sec-Fetch-Site: cross-site & DNS Rebinding Host reddi
+    const http = await import('node:http');
+    const rawReq = (headers, method = 'POST', reqPath = '/api/note', bodyStr = '{"title":"x"}') => new Promise((resolve, reject) => {
+      const r = http.request({
+        host: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          ...headers,
+        },
+      }, (res) => {
+        let data = '';
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: data }));
+      });
+      r.on('error', reject);
+      r.end(bodyStr);
+    });
+
+    const badPort = await rawReq({ Host: '127.0.0.1', Origin: `http://127.0.0.1:${port}` });
+    assert(badPort.status === 403, `port mismatch CSRF 403 olmalı: ${badPort.status}`);
+
+    const badHost = await rawReq({ Host: `evil.example:${port}`, Origin: `http://evil.example:${port}` }, 'GET', '/api/notes', '');
+    assert(badHost.status === 403, `DNS rebinding Host 403 olmalı: ${badHost.status}`);
+
+    const crossSite = await rawReq({ Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' });
+    assert(crossSite.status === 403, `Sec-Fetch-Site cross-site 403 olmalı: ${crossSite.status}`);
+
+    const rootRes = await api('GET', '/');
+    assert(rootRes.headers.get('x-frame-options') === 'DENY', 'X-Frame-Options: DENY eksik');
+    assert(rootRes.headers.get('referrer-policy') === 'no-referrer', 'Referrer-Policy: no-referrer eksik');
+
+    // bg.url javascript: reddi
+    const badBg = await jsonPost('PUT', '/api/prefs', { bg: { kind: 'url', url: 'javascript:alert(1)' } });
+    assert(badBg.status === 200 && badBg.json.prefs.bg.url === '', `javascript bg.url filtrelenmedi: ${badBg.text}`);
+  });
+
+  await test('Faz 1: baseMtime 409 çakışma, referans bütünlüğü, JSON Canvas v1.0, trash geri yükleme ve DELETE audio/asset', async () => {
+    // 1.5: baseMtime 409 Conflict
+    const n = await jsonPost('POST', '/api/note', { title: 'Çakışma Notu', content: 'v1\n' });
+    assert(n.status === 201, 'çakışma notu');
+    const p = n.json.note.path;
+    const staleMtime = n.json.note.mtime;
+    const putOk = await jsonPost('PUT', '/api/note', { path: p, content: 'v2 disk\n', baseMtime: staleMtime });
+    assert(putOk.status === 200, `putOk ${putOk.status}`);
+    // mtime farkını garanti et (bazı FS'lerde 1-4ms granülarite)
+    const fakeOld = staleMtime - 5000;
+    const putConflict = await jsonPost('PUT', '/api/note', { path: p, content: 'v2 tarayici\n', baseMtime: fakeOld });
+    assert(putConflict.status === 409 && putConflict.json.code === 'mtime_conflict', `409 bekleniyordu: ${putConflict.status} ${putConflict.text}`);
+    assert(putConflict.json.currentNote && putConflict.json.currentNote.content.includes('v2 disk'), 'currentNote eksik');
+
+    // 1.6: ProjeA/Plan rename ProjeB/Plan bağlantısını bozmamalı
+    await jsonPost('POST', '/api/folder', { path: 'ProjeA' });
+    await jsonPost('POST', '/api/folder', { path: 'ProjeB' });
+    const pa = await jsonPost('POST', '/api/note', { title: 'Plan', folder: 'ProjeA', content: 'A planı\n' });
+    const pb = await jsonPost('POST', '/api/note', { title: 'Plan', folder: 'ProjeB', content: 'B planı\n' });
+    const refNote = await jsonPost('POST', '/api/note', {
+      title: 'Referans',
+      content: 'A: [[ProjeA/Plan]] ve B: [[ProjeB/Plan]]\n',
+    });
+    assert(pa.status === 201 && pb.status === 201 && refNote.status === 201, 'referans notları');
+
+    // ProjeA/Plan notuna ink çizimi ekle
+    const inkSave = await jsonPost('PUT', '/api/ink', {
+      path: pa.json.note.path,
+      refWidth: 720,
+      strokes: [{ id: 'f1', tool: 'pen', color: '#111111', width: 2, points: [[1, 1], [10, 10]] }],
+    });
+    assert(inkSave.status === 200, 'ink save');
+
+    const renA = await jsonPost('POST', '/api/rename', { path: pa.json.note.path, title: 'PlanYeni' });
+    assert(renA.status === 200, `renA ${renA.text}`);
+    const refAfter = await api('GET', `/api/note?path=${encodeURIComponent(refNote.json.note.path)}`);
+    assert(refAfter.json.note.content.includes('[[ProjeA/PlanYeni]]'), `ProjeA güncellenmedi: ${refAfter.json.note.content}`);
+    assert(refAfter.json.note.content.includes('[[ProjeB/Plan]]'), `ProjeB yanlışlıkla bozuldu: ${refAfter.json.note.content}`);
+
+    // Klasör rename sonrası ink + wikilink taşınmalı
+    const rnFolder = await jsonPost('POST', '/api/folder/rename', { path: 'ProjeA', name: 'ProjeAlfa' });
+    assert(rnFolder.status === 200 && rnFolder.json.newPath === 'ProjeAlfa', `rnFolder ${rnFolder.text}`);
+    const refAfterFolder = await api('GET', `/api/note?path=${encodeURIComponent(refNote.json.note.path)}`);
+    assert(refAfterFolder.json.note.content.includes('[[ProjeAlfa/PlanYeni]]'), `klasör wikilink güncellenmedi: ${refAfterFolder.json.note.content}`);
+    const inkAfterFolder = await api('GET', `/api/ink?path=${encodeURIComponent('ProjeAlfa/PlanYeni.md')}`);
+    assert(inkAfterFolder.status === 200 && inkAfterFolder.json.ink.strokes.length === 1, `klasör rename sonrası ink kayboldu: ${inkAfterFolder.text}`);
+
+    // Alt klasör notu silinip restore edildiğinde orijinal alt klasörüne ve ink çizimine dönmeli
+    const delSub = await api('DELETE', `/api/note?path=${encodeURIComponent('ProjeAlfa/PlanYeni.md')}`);
+    assert(delSub.status === 200, 'delSub');
+    const trash1 = await api('GET', '/api/trash');
+    const trashedSub = trash1.json.items.find((it) => it.originalPath === 'ProjeAlfa/PlanYeni.md');
+    assert(!!trashedSub, `trash originalPath eksik: ${trash1.text}`);
+    const restSub = await jsonPost('POST', '/api/trash/restore', { name: trashedSub.name });
+    assert(restSub.status === 200 && restSub.json.targetPath === 'ProjeAlfa/PlanYeni.md', `restore orijinal klasöre dönmedi: ${restSub.text}`);
+    const inkAfterRestore = await api('GET', `/api/ink?path=${encodeURIComponent('ProjeAlfa/PlanYeni.md')}`);
+    assert(inkAfterRestore.status === 200 && inkAfterRestore.json.ink.strokes.length === 1, `restore sonrası ink kayboldu: ${inkAfterRestore.text}`);
+
+    // JSON Canvas v1.0 alanları korunmalı
+    const cv = await jsonPost('POST', '/api/canvas', {
+      title: 'Standart Tuval',
+      data: {
+        nodes: [
+          { id: 'u1', type: 'link', url: 'https://example.com', x: 0, y: 0, width: 220, height: 120, color: '#ff5500' },
+          { id: 'g1', type: 'group', label: 'Grup', background: 'assets/bg.png', backgroundStyle: 'cover', x: 250, y: 0, width: 300, height: 200 },
+        ],
+        edges: [
+          { id: 'e1', fromNode: 'u1', toNode: 'g1', color: '#00aaff', fromEnd: 'arrow', toEnd: 'none' },
+        ],
+      },
+    });
+    assert(cv.status === 201, `cv create ${cv.text}`);
+    const cn = cv.json.canvas.data;
+    assert(cn.nodes[0].color === '#ff5500', 'hex node color korunmadı');
+    assert(cn.nodes[1].background === 'assets/bg.png' && cn.nodes[1].backgroundStyle === 'cover', 'group background korunmadı');
+    assert(cn.edges[0].color === '#00aaff' && cn.edges[0].fromEnd === 'arrow' && cn.edges[0].toEnd === 'none', 'edge v1.0 alanları korunmadı');
+
+    // 1.7: DELETE /api/audio ve DELETE /api/assets
+    const audUp = await api('POST', '/api/audio?name=silinecek-ses.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: Buffer.from('OggS-delete-test'),
+    });
+    assert(audUp.status === 201, `audUp ${audUp.text}`);
+    const audDel = await api('DELETE', `/api/audio?path=${encodeURIComponent(audUp.json.audio.path)}`);
+    assert(audDel.status === 200 && audDel.json.trashed === true, `audDel ${audDel.text}`);
+
+    const astUp = await api('POST', '/api/upload?name=silinecek-ek.png', {
+      headers: { 'Content-Type': 'image/png' },
+      body: pngBytes,
+    });
+    assert(astUp.status === 201, `astUp ${astUp.text}`);
+    const astDel = await api('DELETE', `/api/assets/${encodeURIComponent(astUp.json.asset.name)}`);
+    assert(astDel.status === 200 && astDel.json.trashed === true, `astDel ${astDel.text}`);
+  });
+
+  await test('Faz 2: ETag/304, /api/assets HTTP Range (206/416) ve yerel WOFF2 fontlar', async () => {
+    // Statik ETag / 304
+    const s1 = await api('GET', '/style.css');
+    assert(s1.status === 200, `style.css ${s1.status}`);
+    const etag = s1.headers.get('etag');
+    assert(etag && etag.startsWith('W/"'), `ETag eksik: ${etag}`);
+    const s2 = await api('GET', '/style.css', { headers: { 'If-None-Match': etag } });
+    assert(s2.status === 304, `If-None-Match 304 olmalı: ${s2.status}`);
+
+    // /api/assets Range 206 ve 416
+    const payload = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');
+    const up = await api('POST', '/api/upload?name=range-test.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: payload,
+    });
+    assert(up.status === 201, `range upload ${up.status}`);
+    const r206 = await api('GET', up.json.asset.url, { headers: { Range: 'bytes=10-19' } });
+    assert(r206.status === 206, `asset Range 206 olmalı: ${r206.status}`);
+    assert(r206.text === 'abcdefghij', `Range gövde yanlış: ${r206.text}`);
+    assert((r206.headers.get('content-range') || '') === `bytes 10-19/${payload.length}`, 'Content-Range yanlış');
+    const r416 = await api('GET', up.json.asset.url, { headers: { Range: 'bytes=999-1000' } });
+    assert(r416.status === 416, `Range 416 olmalı: ${r416.status}`);
+
+    // Yerel WOFF2 font dosyası servisi
+    const fc = await api('GET', '/fonts/fonts.css');
+    assert(fc.status === 200 && fc.text.includes('font-family') && !fc.text.includes('fonts.googleapis.com'), 'fonts.css geçersiz');
+    const idx = await api('GET', '/');
+    assert(!idx.text.includes('fonts.googleapis.com'), 'index.html hâlâ harici Google Fonts içeriyor');
+    assert(idx.text.includes('/fonts/fonts.css') && idx.text.includes('/theme-boot.js'), 'yerel font/theme-boot bağlantıları eksik');
+  });
+
+  await test('Faz 2: VaultIndex harici dosya değişikliği tutarlılığı', async () => {
+    const extPath = path.join(vaultDir, 'Harici Obsidian.md');
+    fs.writeFileSync(extPath, '# Harici İlk\n\n[[Hoş geldin]]\n', 'utf8');
+    const list1 = await api('GET', '/api/notes');
+    assert(list1.json.notes.some((n) => n.path === 'Harici Obsidian.md' && n.title === 'Harici İlk'), 'harici yeni not indekste yok');
+    const bl1 = await api('GET', '/api/backlinks?path=' + encodeURIComponent('Hoş geldin.md'));
+    assert(bl1.json.backlinks.some((b) => b.path === 'Harici Obsidian.md'), 'harici backlink yok');
+    fs.writeFileSync(extPath, '# Harici İkinci\n\nBağlantısız.\n', 'utf8');
+    const futureTime = new Date(Date.now() + 2000);
+    fs.utimesSync(extPath, futureTime, futureTime);
+    const list2 = await api('GET', '/api/notes');
+    assert(list2.json.notes.some((n) => n.path === 'Harici Obsidian.md' && n.title === 'Harici İkinci'), 'harici güncelleme indekse yansımadı');
+    const bl2 = await api('GET', '/api/backlinks?path=' + encodeURIComponent('Hoş geldin.md'));
+    assert(!bl2.json.backlinks.some((b) => b.path === 'Harici Obsidian.md'), 'eski backlink temizlenmedi');
+  });
+
+  await test('Faz 4A: /api/activity, /api/todos + toggle, /api/audit + ?dedupe=1, /api/history + restore', async () => {
+    // Todos & toggle
+    const todoNote = await jsonPost('POST', '/api/note', {
+      title: 'Görev Merkezi Testi',
+      content: '# Görevler\n\n- [ ] İlk görev\n- [x] Biten görev\n',
+    });
+    assert(todoNote.status === 201, `todoNote ${todoNote.text}`);
+    const privNote = await jsonPost('POST', '/api/note', {
+      title: 'Gizli Görevler',
+      content: '#ozel\n\n- [ ] Gizli görev\n',
+    });
+    assert(privNote.status === 201, 'privNote');
+
+    const todosRes = await api('GET', '/api/todos');
+    assert(todosRes.status === 200, `todos ${todosRes.text}`);
+    const item = todosRes.json.todos.find((t) => t.path === todoNote.json.note.path && t.text === 'İlk görev');
+    assert(!!item, `açık görev bulunamadı: ${todosRes.text}`);
+    assert(!todosRes.json.todos.some((t) => t.text === 'Gizli görev'), 'gizli not görevi sızdı');
+    assert(!todosRes.json.todos.some((t) => t.text === 'Biten görev'), 'tamamlanan görev açık listede geldi');
+
+    const tog = await jsonPost('POST', '/api/todos/toggle', {
+      path: item.path,
+      lineIndex: item.lineIndex,
+      text: item.text,
+      checked: true,
+    });
+    assert(tog.status === 200 && tog.json.note.content.includes('- [x] İlk görev'), `toggle başarısız: ${tog.text}`);
+
+    // Activity summary (en azından boş/sağlam JSON dönmeli, bozuk jsonl'e dayanıklı)
+    const actRes = await api('GET', '/api/activity?days=30');
+    assert(actRes.status === 200 && actRes.json.days.length === 30 && typeof actRes.json.currentStreak === 'number', `activity ${actRes.text}`);
+
+    // Upload dedupe=1
+    const dupBytes = Buffer.from('ayni-icerik-sha256-dedupe-1234567890');
+    const u1 = await api('POST', '/api/upload?name=dup-ilk.png&dedupe=1', {
+      headers: { 'Content-Type': 'image/png' },
+      body: dupBytes,
+    });
+    const u2 = await api('POST', '/api/upload?name=dup-kopya.png&dedupe=1', {
+      headers: { 'Content-Type': 'image/png' },
+      body: dupBytes,
+    });
+    assert(u1.status === 201 && u2.status === 200 && u2.json.asset.deduped === true, `dedupe hatalı: ${u1.status}/${u2.status} ${u2.text}`);
+    assert(u2.json.asset.name === u1.json.asset.name, 'dedupe mevcut asset adını döndürmedi');
+
+    // Audit (kırık wikilink + yetim asset)
+    await jsonPost('POST', '/api/note', {
+      title: 'Kırık Bağlantılı',
+      content: 'Bu [[Hiç Var Olmayan Hedef]] kırık.\n',
+    });
+    const audRes = await api('GET', '/api/audit');
+    assert(audRes.status === 200, `audit ${audRes.text}`);
+    assert(audRes.json.orphanAssets.some((a) => a.name === u1.json.asset.name), 'yetim asset tespit edilmedi');
+    assert(audRes.json.brokenWikilinks.some((b) => b.target === 'Hiç Var Olmayan Hedef'), 'kırık wikilink tespit edilmedi');
+
+    // History snapshot & restore (>= 300 karakter farkla anında snapshot oluşmalı)
+    const hNote = await jsonPost('POST', '/api/note', { title: 'Geçmiş Testi', content: 'Sürüm 1 kısa.\n' });
+    const hPath = hNote.json.note.path;
+    const bigContent = 'Sürüm 2 uzun.\n' + 'A'.repeat(400) + '\n';
+    const hPut = await jsonPost('PUT', '/api/note', { path: hPath, content: bigContent });
+    assert(hPut.status === 200, 'hPut');
+    const hList = await api('GET', `/api/history?path=${encodeURIComponent(hPath)}`);
+    assert(hList.status === 200 && hList.json.snapshots.length >= 1, `snapshot oluşmadı: ${hList.text}`);
+    const snapId = hList.json.snapshots[0].id;
+    const hOne = await api('GET', `/api/history?path=${encodeURIComponent(hPath)}&id=${encodeURIComponent(snapId)}`);
+    assert(hOne.status === 200 && hOne.json.snapshot.content.includes('Sürüm 1 kısa.'), `snapshot içeriği hatalı: ${hOne.text}`);
+    const hRest = await jsonPost('POST', '/api/history/restore', { path: hPath, id: snapId });
+    assert(hRest.status === 200 && hRest.json.note.content.includes('Sürüm 1 kısa.'), `history restore hatalı: ${hRest.text}`);
+  });
+
+  await test('Faz 4A: /api/flashcard/* mockTransport entegrasyonu ve medya traversal koruması', async () => {
+    const fcTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'murekkep-fc-'));
+    const fcAudio = path.join(fcTmp, 'tts_0123456789abcdef0123.wav');
+    fs.writeFileSync(fcAudio, Buffer.from('RIFF-fake-wav-data'));
+    const { createFlashcardBridge, FlashcardBridgeError } = require('./lib/flashcard-bridge.js');
+    const bridge = createFlashcardBridge({
+      mockTransport: {
+        getStatus: async () => ({ available: true, mode: 'mock', httpRunning: false, kokoroReady: true, flashcardDir: fcTmp, apiUrl: 'http://127.0.0.1:4173', voices: [{ id: 'af_heart', label: 'Heart' }] }),
+        getSummary: async () => ({ total_active: 12, remaining_today: 5, kokoro_ready: true }),
+        getNextCard: async () => ({ card: { id: 'fc_1', card_type: 'cloze_production', content: { english: 'Make sense.', cloze_sentence: '{{Make sense}}.' }, audio_url: '/media/audio/tts_0123456789abcdef0123.wav' }, previews: { 1: { label: '10 dk' }, 3: { label: '4 gün' } } }),
+        submitReview: async ({ cardId, rating }) => ({ card: { id: cardId }, rating, ok: true }),
+        createCard: async (payload) => ({ id: 'fc_new', ...payload }),
+        synthesizeTts: async ({ text }) => ({ audio_path: 'tts_0123456789abcdef0123.wav', audio_url: '/media/audio/tts_0123456789abcdef0123.wav', text }),
+        getDigest: async () => ({ reviews_count: 10 }),
+        resolveMediaFile: async (kind, filename) => {
+          if (filename.includes('..') || !filename.endsWith('.wav')) throw new FlashcardBridgeError(400, 'invalid_path', 'Geçersiz');
+          return { absPath: fcAudio, contentType: 'audio/wav' };
+        },
+      },
+    });
+    const fcVault = path.join(fcTmp, 'vault');
+    const fcSrv = startServer({ port: 0, host: '127.0.0.1', vaultDir: fcVault, flashcardBridge: bridge });
+    await new Promise((r) => (fcSrv.listening ? r() : fcSrv.once('listening', r)));
+    const fcBase = `http://127.0.0.1:${fcSrv.address().port}`;
+    try {
+      const st = await fetch(`${fcBase}/api/flashcard/status`).then((r) => r.json());
+      assert(st.ok && st.mode === 'mock' && st.kokoroReady === true, `fc status ${JSON.stringify(st)}`);
+      const sum = await fetch(`${fcBase}/api/flashcard/summary`).then((r) => r.json());
+      assert(sum.ok && sum.summary.remaining_today === 5, 'fc summary');
+      const nxt = await fetch(`${fcBase}/api/flashcard/next`).then((r) => r.json());
+      assert(nxt.ok && nxt.card.audio_url === '/api/flashcard/media/audio/tts_0123456789abcdef0123.wav', `fc proxy audio_url: ${JSON.stringify(nxt)}`);
+      const rev = await fetch(`${fcBase}/api/flashcard/review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cardId: 'fc_1', rating: 3, durationMs: 2500 }) }).then((r) => r.json());
+      assert(rev.ok && rev.rating === 3, 'fc review');
+      const cr = await fetch(`${fcBase}/api/flashcard/card`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ card_type: 'cloze_production', content: { cloze_sentence: 'It {{depends on}} you.', image_caption: 'test' } }) }).then((r) => r.json());
+      assert(cr.ok && cr.card.content.image_caption_tr === 'test', `fc create caption mirror: ${JSON.stringify(cr)}`);
+      const tts = await fetch(`${fcBase}/api/flashcard/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Hello world.' }) }).then((r) => r.json());
+      assert(tts.ok && tts.audio_url === '/api/flashcard/media/audio/tts_0123456789abcdef0123.wav', `fc tts: ${JSON.stringify(tts)}`);
+      const media = await fetch(`${fcBase}/api/flashcard/media/audio/tts_0123456789abcdef0123.wav`);
+      assert(media.status === 200 && (await media.text()).includes('RIFF'), 'fc media fetch');
+      const badMedia = await fetch(`${fcBase}/api/flashcard/media/audio/..%2Fsecret.wav`);
+      assert(badMedia.status === 400, `fc media traversal ${badMedia.status}`);
+      const csrf = await fetch(`${fcBase}/api/flashcard/card`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ card_type: 'chunk_context', content: { english: 'x' } }) });
+      assert(csrf.status === 403, `fc csrf ${csrf.status}`);
+    } finally {
+      await new Promise((r) => { fcSrv.close(r); fcSrv.closeIdleConnections?.(); });
+      fs.rmSync(fcTmp, { recursive: true, force: true });
+    }
+  });
+
+  await test('global özellik anahtarları (/api/prefs features) ve kasa geçişinde korunma', async () => {
+    const featTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'murekkep-feat-'));
+    const v1 = path.join(featTmp, 'v1');
+    const v2Parent = path.join(featTmp, 'vaults');
+    const regPath = path.join(featTmp, 'config', 'vaults.json');
+    fs.mkdirSync(v1, { recursive: true });
+    fs.mkdirSync(v2Parent, { recursive: true });
+    const fSrv = startServer({ port: 0, host: '127.0.0.1', vaultDir: v1, registryPath: regPath, defaultParentDir: v2Parent });
+    await new Promise((r) => (fSrv.listening ? r() : fSrv.once('listening', r)));
+    const fBase = `http://127.0.0.1:${fSrv.address().port}`;
+    try {
+      const initial = await fetch(`${fBase}/api/prefs`).then((r) => r.json());
+      assert(initial.ok && initial.exists === false, `temiz kasa exists=false beklenirdi: ${JSON.stringify(initial)}`);
+      assert(initial.prefs.features && initial.prefs.features.flashcardBridge === true && initial.prefs.features.tradingPack === true, 'varsayılan özellikler true olmalı');
+
+      const put = await fetch(`${fBase}/api/prefs`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          features: {
+            flashcardBridge: false,
+            tradingPack: false,
+            studyLab: 'invalid',
+            unknownFlag: false,
+          },
+        }),
+      }).then((r) => r.json());
+      assert(put.ok && put.prefs.features.flashcardBridge === false && put.prefs.features.tradingPack === false, `features PUT ${JSON.stringify(put)}`);
+      assert(put.prefs.features.studyLab === true, 'geçersiz tip yoksayılmalı');
+      assert(!Object.prototype.hasOwnProperty.call(put.prefs.features, 'unknownFlag'), 'bilinmeyen anahtar elenmeli');
+
+      const createV2 = await fetch(`${fBase}/api/vaults`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Ikinci Kasa', parentDir: v2Parent }),
+      }).then((r) => r.json());
+      assert(createV2.ok, `ikinci kasa oluşturma ${JSON.stringify(createV2)}`);
+
+      const afterSwitch = await fetch(`${fBase}/api/prefs`).then((r) => r.json());
+      assert(afterSwitch.ok && afterSwitch.prefs.features.flashcardBridge === false && afterSwitch.prefs.features.tradingPack === false, `kasa geçişi sonrası global features korunmalı: ${JSON.stringify(afterSwitch)}`);
+    } finally {
+      await new Promise((r) => { fSrv.close(r); fSrv.closeIdleConnections?.(); });
+      fs.rmSync(featTmp, { recursive: true, force: true });
+    }
   });
 } catch (err) {
   failed += 1;

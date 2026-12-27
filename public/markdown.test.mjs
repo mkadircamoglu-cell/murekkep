@@ -6,7 +6,7 @@ import {
   parseBlocks, serializeBlocks, parseInline, serializeInlineTokens,
   analyzeRichSafety, wikilinkFor, noteBasename, parseYouTubeId,
   parseFrontmatter, assetNameFromHref, assetHref, rewriteWikiTargets,
-  foldWikiTr, fenceInfoWithLang, stripInline, countWordsInBlocks,
+  foldTr, foldWikiTr, fenceInfoWithLang, stripInline, countWordsInBlocks,
   stripDatabaseRowsFromMarkdown,
 } from "./markdown.js";
 
@@ -504,4 +504,28 @@ test("bozuk JSON içeren murekkep-db bloğu kod bloğu olarak güvenle korunur",
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].type, "code");
   assert.equal(serializeBlocks(blocks), broken);
+});
+
+test("tablo hücresinde kaçışlı pipe (\\|) sütunu bölmeden roundtrip yapar", () => {
+  const src = [
+    "| İfade | Not |",
+    "| --- | --- |",
+    "| A \\| B | `x \\| y` ve normal |",
+  ].join("\n");
+  const blocks = parseBlocks(src);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "table");
+  assert.equal(blocks[0].rows[0][0], "A | B");
+  assert.equal(blocks[0].rows[0][1], "`x | y` ve normal");
+  const out = serializeBlocks(blocks);
+  const reparsed = parseBlocks(out);
+  assert.equal(reparsed[0].rows[0][0], "A | B");
+  assert.equal(reparsed[0].rows[0][1], "`x | y` ve normal");
+});
+
+test("foldTr NFD birleşik üst noktayı siler ve Türkçe büyük/küçük harfi katlar", () => {
+  assert.equal(foldTr("i\u0307"), "i");
+  assert.equal(foldTr("I\u0307"), "i");
+  assert.equal(foldTr("İstanbul"), foldTr("istanbul"));
+  assert.equal(foldTr("İstanbul"), "istanbul");
 });

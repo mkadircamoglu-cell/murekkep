@@ -4,15 +4,19 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const vaultLib = require('./lib/vault');
+const indexCache = require('./lib/index-cache');
 const { createVaultRegistry } = require('./lib/vaults');
 const { mimeTypeFor, isActiveContent, extensionOf } = require('./lib/mime');
 const { fetchYouTubeInfo, YouTubeError } = require('./lib/youtube');
 const { fetchLinkPreview, fallbackPreview, LinkPreviewError } = require('./lib/link-preview');
 const { createActivityLogger } = require('./lib/activity');
+const insights = require('./lib/vault-insights');
+const { createFlashcardBridge, FlashcardBridgeError } = require('./lib/flashcard-bridge');
 
 const MAX_JSON_SMALL = 1024 * 1024;
 const MAX_JSON_NOTE = 8 * 1024 * 1024;
 const MAX_UPLOAD = 25 * 1024 * 1024;
+const INTERNAL_WRITE_SUPPRESS_MS = 600;
 
 function sendJson(req, res, status, payload) {
   const body = JSON.stringify(payload);
@@ -65,10 +69,217 @@ function readBody(req, limit) {
   });
 }
 
+function streamToTempFile(req, tmpPath, limit) {
+  return new Promise((resolve, reject) => {
+    const clRaw = req.headers['content-length'];
+    if (clRaw !== undefined && clRaw !== '') {
+      const cl = Number(clRaw);
+      if (Number.isFinite(cl) && cl > limit) {
+        req.pause();
+        reject(new vaultLib.HttpError(413, 'too_large', 'İstek gövdesi çok büyük'));
+        return;
+      }
+    }
+
+    fs.mkdirSync(path.dirname(tmpPath), { recursive: true });
+    const ws = fs.createWriteStream(tmpPath, { flags: 'wx' });
+    let total = 0;
+    let settled = false;
+    let cleaned = false;
+
+    const cleanupFile = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
+    };
+
+    const detach = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+      req.removeListener('error', onReqError);
+      ws.removeListener('drain', onDrain);
+      ws.removeListener('error', onWsError);
+      ws.removeListener('finish', onWsFinish);
+    };
+
+    const fail = (err, destroySocket = false) => {
+      if (settled) return;
+      settled = true;
+      detach();
+      // Async fs.WriteStream hatalarının (ERR_STREAM_DESTROYED vb.) süreci düşürmesini engelle.
+      ws.on('error', () => {});
+      req.pause();
+      ws.destroy();
+      cleanupFile();
+      if (destroySocket && !(err && err.status === 413)) {
+        try { req.destroy(); } catch { /* yoksay */ }
+      }
+      reject(err);
+    };
+
+    const onDrain = () => {
+      if (!settled) req.resume();
+    };
+
+    const onData = (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > limit) {
+        fail(new vaultLib.HttpError(413, 'too_large', 'İstek gövdesi çok büyük'), true);
+        return;
+      }
+      if (!ws.write(chunk)) {
+        req.pause();
+      }
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      ws.end();
+    };
+
+    const onWsFinish = () => {
+      if (settled) return;
+      settled = true;
+      detach();
+      resolve({ size: total });
+    };
+
+    const onAborted = () => fail(new vaultLib.HttpError(400, 'aborted', 'İstek kesildi'));
+    const onClose = () => {
+      if (!settled && !req.complete) {
+        fail(new vaultLib.HttpError(400, 'aborted', 'Bağlantı kapandı'));
+      }
+    };
+    const onReqError = (err) => fail(err);
+    const onWsError = (err) => fail(err);
+
+    ws.on('drain', onDrain);
+    ws.on('error', onWsError);
+    ws.on('finish', onWsFinish);
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
+    req.on('error', onReqError);
+  });
+}
+
+function sendFileWithRangeAndEtag(req, res, absPath, options = {}) {
+  const method = req.method || 'GET';
+  let stat;
+  try {
+    stat = fs.statSync(absPath);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile()) return false;
+
+  const total = stat.size;
+  const etag = `W/"${total}-${Math.round(stat.mtimeMs)}"`;
+  const headers = {
+    'Content-Type': options.contentType || mimeTypeFor(absPath),
+    'ETag': etag,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': options.cacheControl || 'no-store',
+    ...(options.extraHeaders || {}),
+  };
+
+  const rangeHeader = req.headers.range;
+  const hasRange = rangeHeader !== undefined && rangeHeader !== '';
+
+  if (!hasRange && req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers);
+    res.end();
+    return true;
+  }
+
+  if (hasRange) {
+    const raw = String(rangeHeader).trim();
+    const m = raw.match(/^bytes=(\d*)-(\d*)$/i);
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` });
+      res.end();
+      return true;
+    }
+    let start;
+    let end;
+    if (m[1] === '') {
+      const suffix = Number(m[2]);
+      if (!Number.isFinite(suffix) || suffix <= 0 || total === 0) {
+        res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` });
+        res.end();
+        return true;
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? total - 1 : Math.min(total - 1, Number(m[2]));
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` });
+      res.end();
+      return true;
+    }
+    res.writeHead(206, {
+      ...headers,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': end - start + 1,
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return true;
+    }
+    const stream = fs.createReadStream(absPath, { start, end });
+    stream.on('error', () => { try { res.destroy(); } catch { /* yoksay */ } });
+    stream.pipe(res);
+    return true;
+  }
+
+  res.writeHead(200, { ...headers, 'Content-Length': total });
+  if (method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  const stream = fs.createReadStream(absPath);
+  stream.on('error', () => { try { res.destroy(); } catch { /* yoksay */ } });
+  stream.pipe(res);
+  return true;
+}
+
 function assertJsonContentType(req) {
   const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (ct !== 'application/json') {
     throw new vaultLib.HttpError(415, 'unsupported_media_type', 'Content-Type: application/json gerekli');
+  }
+}
+
+const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackHost(host) {
+  if (host === undefined || host === null || host === '') return true;
+  return LOCAL_HOSTNAMES.has(String(host).trim().toLowerCase());
+}
+
+// DNS Rebinding koruması: sunucu loopback adresinde dinlerken yalnızca yerel
+// Host başlıkları kabul edilir (0.0.0.0 gibi açık host verildiğinde kapatılır).
+function assertAllowedHost(req) {
+  const hostHeader = req.headers.host;
+  if (hostHeader === undefined || hostHeader === '') return;
+  let h;
+  try {
+    h = new URL(`http://${String(hostHeader).trim()}`);
+  } catch {
+    throw new vaultLib.HttpError(403, 'forbidden_host', 'Geçersiz Host başlığı');
+  }
+  if (h.username || h.password || h.pathname !== '/' || h.search || h.hash) {
+    throw new vaultLib.HttpError(403, 'forbidden_host', 'Geçersiz Host başlığı');
+  }
+  if (!LOCAL_HOSTNAMES.has(h.hostname.toLowerCase())) {
+    throw new vaultLib.HttpError(403, 'forbidden_host', 'Yabancı Host başlığı reddedildi');
   }
 }
 
@@ -88,7 +299,6 @@ function assertSameOrigin(req) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw forbidden();
   const hostHeader = String(req.headers.host || '');
   if (u.host && u.host === hostHeader) return;
-  const localNames = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
   let hostName = '';
   let hostPort = '';
   try {
@@ -97,10 +307,11 @@ function assertSameOrigin(req) {
     hostPort = h.port;
   } catch { /* host başlığı bozuksa aşağıdaki denetim reddeder */ }
   const originPort = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const effectiveHostPort = hostPort || '80';
   if (
-    localNames.has(u.hostname.toLowerCase()) &&
-    localNames.has(hostName) &&
-    originPort === (hostPort || originPort)
+    LOCAL_HOSTNAMES.has(u.hostname.toLowerCase()) &&
+    LOCAL_HOSTNAMES.has(hostName) &&
+    originPort === effectiveHostPort
   ) {
     return;
   }
@@ -167,6 +378,7 @@ function isInside(parent, child) {
 
 function createApp(options) {
   const opts = options && typeof options === 'object' ? options : {};
+  const enforceLoopbackHost = isLoopbackHost(opts.host);
   const registry = createVaultRegistry({
     vaultDir: opts.vaultDir,
     registryPath: opts.registryPath,
@@ -205,6 +417,10 @@ function createApp(options) {
     now: opts.activityNow,
     readNoteContent: safeReadNoteContent,
   });
+  const snapshotMinIntervalMs = Number.isFinite(opts.snapshotMinIntervalMs) && opts.snapshotMinIntervalMs >= 0
+    ? opts.snapshotMinIntervalMs
+    : insights.DEFAULT_SNAPSHOT_MIN_INTERVAL_MS;
+  const flashcardBridge = opts.flashcardBridge || createFlashcardBridge(opts.flashcardOptions);
 
   // Canlı tarayıcılar arası senkronizasyon (SSE)
   const sseClients = new Set();
@@ -222,35 +438,102 @@ function createApp(options) {
   }, 25000);
   sseHeartbeat.unref?.();
 
+  // Kendi yazma mutasyonlarımızı 600 ms bastırarak sahte external:true olaylarını engelle.
+  const internalWrites = new Map();
+  const watchedVaults = new Set();
+
+  function markInternalWrite(targetVaultDir, relPath) {
+    if (!targetVaultDir || !relPath) return;
+    const now = Date.now();
+    if (internalWrites.size > 64) {
+      for (const [k, ts] of internalWrites) {
+        if (now - ts >= INTERNAL_WRITE_SUPPRESS_MS) internalWrites.delete(k);
+      }
+    }
+    const resolved = path.resolve(targetVaultDir);
+    const normRel = String(relPath).replace(/\\/g, '/');
+    internalWrites.set(`${resolved}\0${normRel}`, now);
+  }
+
+  function isInternalWrite(targetVaultDir, relPath) {
+    const resolved = path.resolve(targetVaultDir);
+    const now = Date.now();
+    const wildKey = `${resolved}\0*`;
+    const wildTs = internalWrites.get(wildKey);
+    if (wildTs !== undefined) {
+      if (now - wildTs < INTERNAL_WRITE_SUPPRESS_MS) return true;
+      internalWrites.delete(wildKey);
+    }
+    if (!relPath) return false;
+    const normRel = String(relPath).replace(/\\/g, '/');
+    const exactKey = `${resolved}\0${normRel}`;
+    const exactTs = internalWrites.get(exactKey);
+    if (exactTs !== undefined) {
+      if (now - exactTs < INTERNAL_WRITE_SUPPRESS_MS) return true;
+      internalWrites.delete(exactKey);
+    }
+    return false;
+  }
+
+  function ensureWatcher(targetVaultDir) {
+    if (!targetVaultDir) return;
+    const resolved = path.resolve(targetVaultDir);
+    const isNew = !watchedVaults.has(resolved);
+    if (isNew) {
+      try { indexCache.refresh(resolved); } catch { /* yoksay */ }
+    }
+    const watcher = indexCache.watchVault(resolved, (event) => {
+      if (resolved !== path.resolve(registry.getActiveVaultDir())) return;
+      if (event.type === 'note') {
+        if (isInternalWrite(resolved, event.path)) return;
+        broadcast({ type: 'note', path: event.path, external: true, time: Date.now() });
+        return;
+      }
+      if (event.type === 'tree') {
+        if (event.unknown) {
+          if (isInternalWrite(resolved, '*')) return;
+          broadcast({ type: 'tree', external: true, time: Date.now() });
+          return;
+        }
+        const paths = Array.isArray(event.paths) ? event.paths : (event.path ? [event.path] : []);
+        const externalPaths = paths.filter((p) => !isInternalWrite(resolved, p));
+        if (!externalPaths.length) return;
+        const payload = { type: 'tree', external: true, time: Date.now() };
+        if (externalPaths.length === 1) payload.path = externalPaths[0];
+        broadcast(payload);
+      }
+    });
+    if (watcher) {
+      watchedVaults.add(resolved);
+    }
+  }
+
+  function switchWatchedVault(prevVaultDir, nextVaultDir) {
+    const prevResolved = prevVaultDir ? path.resolve(prevVaultDir) : '';
+    const nextResolved = nextVaultDir ? path.resolve(nextVaultDir) : '';
+    if (prevResolved && prevResolved !== nextResolved) {
+      indexCache.closeWatcher(prevResolved);
+      watchedVaults.delete(prevResolved);
+    }
+    if (nextResolved) {
+      ensureWatcher(nextResolved);
+    }
+  }
+
+  ensureWatcher(registry.getActiveVaultDir());
+
   async function handleApi(req, res, url, pathname) {
     const vaultDir = registry.getActiveVaultDir();
+    ensureWatcher(vaultDir);
     const method = req.method || 'GET';
     const isRead = method === 'GET' || method === 'HEAD';
     const clientId = String(req.headers['x-client-id'] || '').slice(0, 64);
 
-    // Mutasyonlarda yerel CSRF denetimi (Origin yoksa CLI/curl serbest).
-    if (!isRead && (
-      pathname === '/api/note' ||
-      pathname === '/api/rename' ||
-      pathname === '/api/upload' ||
-      pathname === '/api/audio' ||
-      pathname === '/api/folder' ||
-      pathname === '/api/folder/rename' ||
-      pathname === '/api/move' ||
-      pathname === '/api/trash' ||
-      pathname === '/api/trash/restore' ||
-      pathname === '/api/prefs' ||
-      pathname === '/api/prefs/bg' ||
-      pathname === '/api/canvas' ||
-      pathname === '/api/canvas/rename' ||
-      pathname === '/api/journal/today' ||
-      pathname === '/api/journal/tomorrow' ||
-      pathname === '/api/ink' ||
-      pathname === '/api/vaults' ||
-      pathname === '/api/vaults/switch' ||
-      pathname === '/api/vaults/rename' ||
-      pathname.startsWith('/api/assets/')
-    )) {
+    // Mutasyonlarda merkezi yerel CSRF denetimi (Origin yoksa CLI/curl serbest).
+    if (!isRead) {
+      if (String(req.headers['sec-fetch-site'] || '').trim().toLowerCase() === 'cross-site') {
+        throw new vaultLib.HttpError(403, 'forbidden_origin', 'Siteler arası istek reddedildi');
+      }
       assertSameOrigin(req);
     }
 
@@ -265,6 +548,7 @@ function createApp(options) {
         const next = mode === 'open'
           ? registry.addExistingVault({ name: body.name, dirPath: body.path })
           : registry.createVault({ name: body.name, parentDir: body.parentDir });
+        switchWatchedVault(vaultDir, registry.getActiveVaultDir());
         broadcast({ type: 'vault', activeId: next.activeId, clientId, time: Date.now() });
         return sendJson(req, res, 201, { ok: true, ...next });
       }
@@ -273,6 +557,7 @@ function createApp(options) {
         if (!id) return sendError(req, res, 400, 'invalid_id', 'id parametresi gerekli');
         activity.flushVault(vaultDir);
         const next = registry.removeVault(id);
+        switchWatchedVault(vaultDir, registry.getActiveVaultDir());
         broadcast({ type: 'vault', activeId: next.activeId, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, ...next });
       }
@@ -287,6 +572,7 @@ function createApp(options) {
       }
       activity.flushVault(vaultDir);
       const next = registry.switchVault(body.id.trim());
+      switchWatchedVault(vaultDir, registry.getActiveVaultDir());
       broadcast({ type: 'vault', activeId: next.activeId, clientId, time: Date.now() });
       return sendJson(req, res, 200, { ok: true, ...next });
     }
@@ -343,28 +629,32 @@ function createApp(options) {
       if (isRead) {
         const found = registry.resolveGlobalBgImagePath();
         if (!found) return sendError(req, res, 404, 'not_found', 'Özel arka plan yok');
-        const stat = fs.statSync(found.absPath);
         const ext = extensionOf(found.fileName);
-        const headers = {
-          'Content-Type': mimeTypeFor(found.fileName),
-          'Content-Length': stat.size,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'no-store',
-        };
+        const extraHeaders = { 'X-Content-Type-Options': 'nosniff' };
         if (ext === '.svg') {
-          headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
+          extraHeaders['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
         }
-        res.writeHead(200, headers);
-        if (method === 'HEAD') return res.end();
-        const stream = fs.createReadStream(found.absPath);
-        stream.on('error', () => { try { res.destroy(); } catch { /* yoksay */ } });
-        return stream.pipe(res);
+        const sent = sendFileWithRangeAndEtag(req, res, found.absPath, {
+          contentType: mimeTypeFor(found.fileName),
+          extraHeaders,
+          cacheControl: 'no-cache',
+        });
+        if (!sent) return sendError(req, res, 404, 'not_found', 'Özel arka plan yok');
+        return undefined;
       }
       if (method === 'POST') {
         assertUploadContentType(req);
         const name = url.searchParams.get('name') || 'bg.png';
-        const buffer = await readBody(req, MAX_UPLOAD);
-        const result = registry.saveGlobalBgImage(name, buffer);
+        const tmpPath = registry.prepareBgTempPath();
+        let size = 0;
+        try {
+          const streamed = await streamToTempFile(req, tmpPath, MAX_UPLOAD);
+          size = streamed.size;
+        } catch (err) {
+          try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
+          throw err;
+        }
+        const result = registry.saveGlobalBgImageFromFile(name, tmpPath, size);
         broadcast({ type: 'prefs', clientId, time: Date.now() });
         return sendJson(req, res, 201, { ok: true, ...result });
       }
@@ -422,6 +712,7 @@ function createApp(options) {
           folder: body.folder,
           content: body.content,
         });
+        markInternalWrite(vaultDir, note.path);
         activity.recordNoteCreated(vaultDir, note.path, note.content);
         broadcast({ type: 'tree', path: note.path, clientId, time: Date.now() });
         return sendJson(req, res, 201, { ok: true, note });
@@ -435,7 +726,18 @@ function createApp(options) {
           return sendError(req, res, 400, 'invalid_content', 'content gerekli');
         }
         const prevContent = safeReadNoteContent(vaultDir, body.path);
-        const note = vaultLib.updateNote(vaultDir, body.path, body.content);
+        markInternalWrite(vaultDir, body.path);
+        const note = vaultLib.updateNote(vaultDir, body.path, body.content, { baseMtime: body.baseMtime });
+        markInternalWrite(vaultDir, note.path);
+        if (typeof prevContent === 'string' && prevContent !== note.content) {
+          try {
+            insights.maybeCreateSnapshot(vaultDir, note.path, prevContent, note.content, {
+              minIntervalMs: snapshotMinIntervalMs,
+            });
+          } catch (err) {
+            console.error('[murekkep:snapshot] yazma hatası:', err?.message || err);
+          }
+        }
         activity.recordNoteEdit(vaultDir, note.path, prevContent, note.content);
         const inlineContent = note.content.length < 250000 ? note.content : undefined;
         broadcast({
@@ -453,7 +755,9 @@ function createApp(options) {
         const p = url.searchParams.get('path');
         if (!p) return sendError(req, res, 400, 'invalid_path', 'path parametresi gerekli');
         const prevContent = safeReadNoteContent(vaultDir, p);
+        markInternalWrite(vaultDir, p);
         const result = vaultLib.deleteNote(vaultDir, p);
+        markInternalWrite(vaultDir, result.path);
         activity.recordNoteDeleted(vaultDir, result.path, prevContent);
         broadcast({ type: 'tree', path: p, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, ...result });
@@ -471,7 +775,10 @@ function createApp(options) {
         return sendError(req, res, 400, 'invalid_title', 'title gerekli');
       }
       const prevContent = safeReadNoteContent(vaultDir, body.path);
+      markInternalWrite(vaultDir, body.path);
       const result = vaultLib.renameNote(vaultDir, body.path, body.title);
+      markInternalWrite(vaultDir, result.note?.path);
+      if (result.updatedLinks > 0) markInternalWrite(vaultDir, '*');
       activity.recordNoteRenamed(vaultDir, result.oldPath, result.note?.path, prevContent, result.note?.content);
       broadcast({ type: 'tree', path: result.note?.path, oldPath: result.oldPath, clientId, time: Date.now() });
       return sendJson(req, res, 200, { ok: true, ...result });
@@ -484,6 +791,7 @@ function createApp(options) {
           return sendError(req, res, 400, 'invalid_folder', 'Klasör adı gerekli');
         }
         const folder = vaultLib.createFolder(vaultDir, body.path);
+        markInternalWrite(vaultDir, folder.path);
         broadcast({ type: 'tree', clientId, time: Date.now() });
         return sendJson(req, res, 201, { ok: true, folder });
       }
@@ -491,7 +799,9 @@ function createApp(options) {
         const p = url.searchParams.get('path');
         if (!p) return sendError(req, res, 400, 'invalid_folder', 'path parametresi gerekli');
         activity.flushVault(vaultDir);
+        markInternalWrite(vaultDir, '*');
         const result = vaultLib.deleteFolder(vaultDir, p);
+        markInternalWrite(vaultDir, '*');
         broadcast({ type: 'tree', clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, ...result });
       }
@@ -508,7 +818,9 @@ function createApp(options) {
         return sendError(req, res, 400, 'invalid_folder', 'name gerekli');
       }
       activity.flushVault(vaultDir);
+      markInternalWrite(vaultDir, '*');
       const result = vaultLib.renameFolder(vaultDir, body.path, body.name);
+      markInternalWrite(vaultDir, '*');
       broadcast({ type: 'tree', clientId, time: Date.now() });
       return sendJson(req, res, 200, { ok: true, ...result });
     }
@@ -521,7 +833,10 @@ function createApp(options) {
       }
       const destFolder = typeof body.folder === 'string' ? body.folder : '';
       const prevContent = safeReadNoteContent(vaultDir, body.path);
+      markInternalWrite(vaultDir, body.path);
       const result = vaultLib.moveNote(vaultDir, body.path, destFolder);
+      markInternalWrite(vaultDir, result.note?.path);
+      if (result.updatedLinks > 0) markInternalWrite(vaultDir, '*');
       activity.recordNoteMoved(vaultDir, result.oldPath, result.note?.path, prevContent, result.note?.content);
       broadcast({ type: 'tree', path: result.note?.path, oldPath: result.oldPath, clientId, time: Date.now() });
       return sendJson(req, res, 200, { ok: true, ...result });
@@ -550,7 +865,9 @@ function createApp(options) {
       if (typeof body.name !== 'string' || !body.name.trim()) {
         return sendError(req, res, 400, 'invalid_path', 'name gerekli');
       }
+      markInternalWrite(vaultDir, '*');
       const result = vaultLib.restoreTrash(vaultDir, body.name);
+      markInternalWrite(vaultDir, result.kind === 'folder' ? '*' : result.targetPath);
       if (result.kind === 'note' && result.targetPath) {
         const restoredContent = safeReadNoteContent(vaultDir, result.targetPath);
         activity.recordNoteRestored(vaultDir, result.targetPath, restoredContent);
@@ -577,9 +894,18 @@ function createApp(options) {
       const name = url.searchParams.get('name');
       if (!name) return sendError(req, res, 400, 'invalid_name', 'name parametresi gerekli');
       assertUploadContentType(req);
-      const buffer = await readBody(req, MAX_UPLOAD);
-      const asset = vaultLib.saveUpload(vaultDir, name, buffer);
-      return sendJson(req, res, 201, { ok: true, asset });
+      const { tmpPath } = vaultLib.prepareUploadTempPath(vaultDir, name);
+      let size = 0;
+      try {
+        const streamed = await streamToTempFile(req, tmpPath, MAX_UPLOAD);
+        size = streamed.size;
+      } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
+        throw err;
+      }
+      const dedupe = url.searchParams.get('dedupe') === '1';
+      const asset = vaultLib.saveUploadFromFile(vaultDir, name, tmpPath, size, { dedupe });
+      return sendJson(req, res, asset.deduped ? 200 : 201, { ok: true, asset });
     }
 
     if (pathname === '/api/assets') {
@@ -597,57 +923,76 @@ function createApp(options) {
       }
       if (method === 'PUT') {
         assertUploadContentType(req);
-        const buffer = await readBody(req, MAX_UPLOAD);
-        const asset = vaultLib.updateAsset(vaultDir, decoded, buffer);
+        const { tmpPath } = vaultLib.prepareAssetUpdateTempPath(vaultDir, decoded);
+        let size = 0;
+        try {
+          const streamed = await streamToTempFile(req, tmpPath, MAX_UPLOAD);
+          size = streamed.size;
+        } catch (err) {
+          try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
+          throw err;
+        }
+        const asset = vaultLib.updateAssetFromFile(vaultDir, decoded, tmpPath, size);
         broadcast({ type: 'asset', name: asset.name, mtime: asset.mtime, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, asset });
       }
+      if (method === 'DELETE') {
+        const result = vaultLib.deleteAsset(vaultDir, decoded);
+        broadcast({ type: 'asset', deleted: true, name: result.name, clientId, time: Date.now() });
+        return sendJson(req, res, 200, { ok: true, ...result });
+      }
       if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
       const abs = vaultLib.resolveAssetPath(vaultDir, decoded);
-      let stat;
-      try {
-        stat = fs.statSync(abs);
-      } catch {
-        return sendError(req, res, 404, 'not_found', 'Ek bulunamadı');
-      }
-      if (!stat.isFile()) return sendError(req, res, 404, 'not_found', 'Ek bulunamadı');
-
       const ext = extensionOf(decoded);
-      const headers = {
-        'Content-Type': mimeTypeFor(decoded),
-        'Content-Length': stat.size,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-      };
+      const extraHeaders = { 'X-Content-Type-Options': 'nosniff' };
       const isSvg = ext === '.svg';
       if (isSvg || isActiveContent(decoded)) {
-        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
+        extraHeaders['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'";
       }
       if (isActiveContent(decoded)) {
-        headers['Content-Disposition'] = `attachment; filename="${decoded.replace(/"/g, '')}"`;
+        const asciiFallback = decoded.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '') || 'download';
+        extraHeaders['Content-Disposition'] = `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(decoded)}`;
       }
       // SVG görsel olarak da yükleneceği için attachment verilmez;
       // CSP + nosniff onu gezinme bağlamında güvenli tutar.
-      res.writeHead(200, headers);
-      if (method === 'HEAD') return res.end();
-      const stream = fs.createReadStream(abs);
-      stream.on('error', () => {
-        try { res.destroy(); } catch { /* yoksay */ }
+      const sent = sendFileWithRangeAndEtag(req, res, abs, {
+        contentType: mimeTypeFor(decoded),
+        extraHeaders,
+        cacheControl: 'no-cache',
       });
-      return stream.pipe(res);
+      if (!sent) return sendError(req, res, 404, 'not_found', 'Ek bulunamadı');
+      return undefined;
     }
 
     if (pathname === '/api/audio') {
       if (isRead) {
         return sendJson(req, res, 200, { ok: true, audio: vaultLib.listAudioFiles(vaultDir) });
       }
+      if (method === 'DELETE') {
+        const p = url.searchParams.get('path');
+        if (!p) return sendError(req, res, 400, 'invalid_path', 'path parametresi gerekli');
+        markInternalWrite(vaultDir, p);
+        const result = vaultLib.deleteAudioFile(vaultDir, p);
+        markInternalWrite(vaultDir, result.path);
+        broadcast({ type: 'audio', deleted: true, path: result.path, clientId, time: Date.now() });
+        return sendJson(req, res, 200, { ok: true, ...result });
+      }
       if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
       const name = url.searchParams.get('name');
       const folder = url.searchParams.get('folder') || '';
       if (!name) return sendError(req, res, 400, 'invalid_name', 'name parametresi gerekli');
       assertUploadContentType(req);
-      const buffer = await readBody(req, MAX_UPLOAD);
-      const audio = vaultLib.saveAudio(vaultDir, { name, folder, buffer });
+      const { tmpPath } = vaultLib.prepareAudioTempPath(vaultDir, { name, folder });
+      let size = 0;
+      try {
+        const streamed = await streamToTempFile(req, tmpPath, MAX_UPLOAD);
+        size = streamed.size;
+      } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
+        throw err;
+      }
+      const audio = vaultLib.saveAudioFromFile(vaultDir, { name, folder, tmpPath, size });
+      markInternalWrite(vaultDir, audio.path);
       broadcast({ type: 'audio', path: audio.path, clientId, time: Date.now() });
       return sendJson(req, res, 201, { ok: true, audio });
     }
@@ -657,47 +1002,13 @@ function createApp(options) {
       const target = url.searchParams.get('path') || '';
       const from = url.searchParams.get('from') || '';
       const resolved = vaultLib.resolveAudioPath(vaultDir, target, from);
-      let stat;
-      try {
-        stat = fs.statSync(resolved.absPath);
-      } catch {
-        return sendError(req, res, 404, 'not_found', 'Ses dosyası bulunamadı');
-      }
-      if (!stat.isFile()) return sendError(req, res, 404, 'not_found', 'Ses dosyası bulunamadı');
-
-      const total = stat.size;
-      const baseHeaders = {
-        'Content-Type': mimeTypeFor(resolved.name),
-        'Accept-Ranges': 'bytes',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-      };
-      const rangeHeader = req.headers.range;
-      if (rangeHeader && /^bytes=/i.test(String(rangeHeader))) {
-        const m = String(rangeHeader).match(/^bytes=(\d*)-(\d*)$/i);
-        if (m && (m[1] !== '' || m[2] !== '')) {
-          let start = m[1] === '' ? Math.max(0, total - Number(m[2])) : Number(m[1]);
-          let end = m[2] === '' ? total - 1 : Math.min(total - 1, Number(m[2]));
-          if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
-            res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
-            return res.end();
-          }
-          res.writeHead(206, {
-            ...baseHeaders,
-            'Content-Range': `bytes ${start}-${end}/${total}`,
-            'Content-Length': end - start + 1,
-          });
-          if (method === 'HEAD') return res.end();
-          const stream = fs.createReadStream(resolved.absPath, { start, end });
-          stream.on('error', () => { try { res.destroy(); } catch { /* yoksay */ } });
-          return stream.pipe(res);
-        }
-      }
-      res.writeHead(200, { ...baseHeaders, 'Content-Length': total });
-      if (method === 'HEAD') return res.end();
-      const stream = fs.createReadStream(resolved.absPath);
-      stream.on('error', () => { try { res.destroy(); } catch { /* yoksay */ } });
-      return stream.pipe(res);
+      const sent = sendFileWithRangeAndEtag(req, res, resolved.absPath, {
+        contentType: mimeTypeFor(resolved.name),
+        extraHeaders: { 'X-Content-Type-Options': 'nosniff' },
+        cacheControl: 'no-cache',
+      });
+      if (!sent) return sendError(req, res, 404, 'not_found', 'Ses dosyası bulunamadı');
+      return undefined;
     }
 
     if (pathname === '/api/canvas') {
@@ -714,6 +1025,7 @@ function createApp(options) {
           folder: body.folder,
           data: body.data,
         });
+        markInternalWrite(vaultDir, canvas.path);
         broadcast({ type: 'tree', path: canvas.path, clientId, time: Date.now() });
         return sendJson(req, res, 201, { ok: true, canvas });
       }
@@ -722,14 +1034,18 @@ function createApp(options) {
         if (typeof body.path !== 'string' || !body.path) {
           return sendError(req, res, 400, 'invalid_path', 'path gerekli');
         }
-        const canvas = vaultLib.updateCanvas(vaultDir, body.path, body.data);
+        markInternalWrite(vaultDir, body.path);
+        const canvas = vaultLib.updateCanvas(vaultDir, body.path, body.data, { baseMtime: body.baseMtime });
+        markInternalWrite(vaultDir, canvas.path);
         broadcast({ type: 'canvas', path: canvas.path, mtime: canvas.mtime, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, canvas });
       }
       if (method === 'DELETE') {
         const p = url.searchParams.get('path');
         if (!p) return sendError(req, res, 400, 'invalid_path', 'path parametresi gerekli');
+        markInternalWrite(vaultDir, p);
         const result = vaultLib.deleteCanvas(vaultDir, p);
+        markInternalWrite(vaultDir, result.path);
         broadcast({ type: 'tree', path: p, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, ...result });
       }
@@ -745,7 +1061,9 @@ function createApp(options) {
       if (typeof body.title !== 'string' || !body.title.trim()) {
         return sendError(req, res, 400, 'invalid_title', 'title gerekli');
       }
+      markInternalWrite(vaultDir, body.path);
       const result = vaultLib.renameCanvas(vaultDir, body.path, body.title);
+      markInternalWrite(vaultDir, result.canvas?.path);
       broadcast({ type: 'tree', path: result.canvas?.path, oldPath: result.oldPath, clientId, time: Date.now() });
       return sendJson(req, res, 200, { ok: true, ...result });
     }
@@ -780,11 +1098,14 @@ function createApp(options) {
     if (pathname === '/api/journal/today') {
       if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
       const body = await readJsonBody(req, MAX_JSON_SMALL);
+      markInternalWrite(vaultDir, '*');
       const result = vaultLib.openOrCreateJournal(vaultDir, {
         date: body.date,
         folder: body.folder,
         template: body.template,
       });
+      if (result.note?.path) markInternalWrite(vaultDir, result.note.path);
+      if (result.archivedCount > 0) markInternalWrite(vaultDir, '*');
       if (result.created && result.note?.path) {
         activity.recordNoteCreated(vaultDir, result.note.path, result.note.content);
       }
@@ -820,6 +1141,7 @@ function createApp(options) {
         const body = await readJsonBody(req, MAX_JSON_SMALL);
         const folderName = body.folder || prefs.journal.folder;
         const prevContent = safeReadJournalTomorrowContent(vaultDir, body.date, folderName);
+        markInternalWrite(vaultDir, '*');
         const result = vaultLib.addJournalTomorrowItems(vaultDir, {
           date: body.date,
           folder: folderName,
@@ -828,10 +1150,15 @@ function createApp(options) {
           items: body.items,
           dedupe: body.dedupe,
         });
+        markInternalWrite(vaultDir, result.note.path);
+        if (result.archivedCount > 0) markInternalWrite(vaultDir, '*');
         if (result.created) {
           activity.recordNoteCreated(vaultDir, result.note.path, result.note.content);
           broadcast({ type: 'tree', path: result.note.path, clientId, time: Date.now() });
-        } else if (result.addedCount > 0) {
+        } else if (result.archivedCount > 0) {
+          broadcast({ type: 'tree', path: result.note.path, clientId, time: Date.now() });
+        }
+        if (!result.created && result.addedCount > 0) {
           activity.recordNoteEdit(vaultDir, result.note.path, prevContent, result.note.content, { immediateFlush: true });
         }
         broadcast({
@@ -863,6 +1190,7 @@ function createApp(options) {
           text: body.text,
           kind: body.kind,
         });
+        markInternalWrite(vaultDir, result.note.path);
         activity.recordNoteEdit(vaultDir, result.note.path, prevContent, result.note.content, { immediateFlush: true });
         broadcast({
           type: 'note',
@@ -889,6 +1217,7 @@ function createApp(options) {
           folder: prefs.journal.folder,
           index,
         });
+        markInternalWrite(vaultDir, result.note.path);
         activity.recordNoteEdit(vaultDir, result.note.path, prevContent, result.note.content, { immediateFlush: true });
         broadcast({
           type: 'note',
@@ -922,7 +1251,7 @@ function createApp(options) {
         }
         const prevInkCount = safeReadInkCount(vaultDir, body.path);
         const noteContent = safeReadNoteContent(vaultDir, body.path);
-        const ink = vaultLib.writeNoteInk(vaultDir, body.path, body);
+        const ink = vaultLib.writeNoteInk(vaultDir, body.path, body, { baseMtime: body.baseMtime });
         activity.recordInkEdit(vaultDir, ink.path, prevInkCount, ink.strokes.length, noteContent);
         broadcast({ type: 'ink', path: ink.path, mtime: ink.mtime, clientId, time: Date.now() });
         return sendJson(req, res, 200, { ok: true, ink });
@@ -964,6 +1293,211 @@ function createApp(options) {
         }
         throw err;
       }
+    }
+
+    if (pathname === '/api/activity') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const daysParam = url.searchParams.get('days');
+      const summary = insights.getActivitySummary(vaultDir, {
+        days: daysParam !== null ? daysParam : undefined,
+        now: typeof opts.activityNow === 'function' ? opts.activityNow() : undefined,
+      });
+      return sendJson(req, res, 200, { ok: true, ...summary });
+    }
+
+    if (pathname === '/api/todos') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const ip = url.searchParams.get('includePrivate');
+      const idn = url.searchParams.get('includeDone');
+      const todos = insights.listVaultTodos(vaultDir, {
+        includePrivate: ip === '1' || ip === 'true',
+        includeDone: idn === '1' || idn === 'true',
+      });
+      return sendJson(req, res, 200, { ok: true, todos, total: todos.length });
+    }
+
+    if (pathname === '/api/todos/toggle') {
+      if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const body = await readJsonBody(req, MAX_JSON_SMALL);
+      if (typeof body.path !== 'string' || !body.path) {
+        return sendError(req, res, 400, 'invalid_path', 'path gerekli');
+      }
+      markInternalWrite(vaultDir, body.path);
+      const result = insights.toggleVaultTodo(vaultDir, {
+        path: body.path,
+        lineIndex: body.lineIndex,
+        text: body.text,
+        checked: body.checked,
+      });
+      markInternalWrite(vaultDir, result.note.path);
+      if (result.changed) {
+        activity.recordNoteEdit(vaultDir, result.note.path, result.previousContent, result.note.content, { immediateFlush: true });
+        const inlineContent = result.note.content.length < 250000 ? result.note.content : undefined;
+        broadcast({
+          type: 'note',
+          path: result.note.path,
+          title: result.note.title,
+          mtime: result.note.mtime,
+          content: inlineContent,
+          clientId,
+          time: Date.now(),
+        });
+      }
+      return sendJson(req, res, 200, {
+        ok: true,
+        note: result.note,
+        todo: {
+          path: result.note.path,
+          lineIndex: result.lineIndex,
+          text: result.text,
+          checked: result.checked,
+        },
+      });
+    }
+
+    if (pathname === '/api/audit') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const report = insights.auditVault(vaultDir);
+      return sendJson(req, res, 200, { ok: true, ...report });
+    }
+
+    if (pathname === '/api/history') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const p = url.searchParams.get('path');
+      if (!p) return sendError(req, res, 400, 'invalid_path', 'path parametresi gerekli');
+      const id = url.searchParams.get('id');
+      if (id !== null && id !== '') {
+        const snapshot = insights.readSnapshot(vaultDir, p, id);
+        return sendJson(req, res, 200, { ok: true, snapshot });
+      }
+      const snapshots = insights.listSnapshots(vaultDir, p);
+      return sendJson(req, res, 200, { ok: true, snapshots });
+    }
+
+    if (pathname === '/api/history/restore') {
+      if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const body = await readJsonBody(req, MAX_JSON_SMALL);
+      if (typeof body.path !== 'string' || !body.path) {
+        return sendError(req, res, 400, 'invalid_path', 'path gerekli');
+      }
+      if (typeof body.id !== 'string' || !body.id.trim()) {
+        return sendError(req, res, 400, 'invalid_snapshot_id', 'id gerekli');
+      }
+      markInternalWrite(vaultDir, body.path);
+      const result = insights.restoreSnapshot(vaultDir, body.path, body.id);
+      markInternalWrite(vaultDir, result.note.path);
+      if (result.changed) {
+        activity.recordNoteEdit(vaultDir, result.note.path, result.previousContent, result.note.content, { immediateFlush: true });
+        const inlineContent = result.note.content.length < 250000 ? result.note.content : undefined;
+        broadcast({
+          type: 'note',
+          path: result.note.path,
+          title: result.note.title,
+          mtime: result.note.mtime,
+          content: inlineContent,
+          clientId,
+          time: Date.now(),
+        });
+      }
+      return sendJson(req, res, 200, { ok: true, note: result.note, restoredId: result.restoredId });
+    }
+
+    if (pathname === '/api/flashcard/status') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const status = await flashcardBridge.getStatus();
+      return sendJson(req, res, 200, { ok: true, ...status });
+    }
+
+    if (pathname === '/api/flashcard/summary') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const deck = url.searchParams.get('deck') || undefined;
+      const cardType = url.searchParams.get('cardType') || url.searchParams.get('card_type') || undefined;
+      const summary = await flashcardBridge.getSummary({ deck, cardType });
+      return sendJson(req, res, 200, { ok: true, summary });
+    }
+
+    if (pathname === '/api/flashcard/next') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const deck = url.searchParams.get('deck') || undefined;
+      const cardType = url.searchParams.get('cardType') || url.searchParams.get('card_type') || undefined;
+      const extraRaw = url.searchParams.get('allowExtraNew') ?? url.searchParams.get('allow_extra_new');
+      const allowExtraNew = extraRaw === '1' || extraRaw === 'true';
+      const result = await flashcardBridge.getNextCard({ deck, cardType, allowExtraNew });
+      const payload = result && typeof result === 'object' && !Array.isArray(result)
+        ? { ...result, ok: true }
+        : { ok: true, card: null };
+      return sendJson(req, res, 200, payload);
+    }
+
+    if (pathname === '/api/flashcard/review') {
+      if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const body = await readJsonBody(req, MAX_JSON_SMALL);
+      const result = await flashcardBridge.submitReview({
+        cardId: body.cardId ?? body.card_id,
+        rating: body.rating,
+        durationMs: body.durationMs ?? body.duration_ms,
+      });
+      const payload = result && typeof result === 'object' && !Array.isArray(result)
+        ? { ...result, ok: true }
+        : { ok: true, result };
+      return sendJson(req, res, 200, payload);
+    }
+
+    if (pathname === '/api/flashcard/card') {
+      if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const body = await readJsonBody(req, MAX_JSON_SMALL);
+      const card = await flashcardBridge.createCard(body);
+      return sendJson(req, res, 201, { ok: true, card });
+    }
+
+    if (pathname === '/api/flashcard/tts') {
+      if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const body = await readJsonBody(req, MAX_JSON_SMALL);
+      const result = await flashcardBridge.synthesizeTts({
+        text: body.text,
+        voice: body.voice,
+        speed: body.speed,
+      });
+      const payload = result && typeof result === 'object' && !Array.isArray(result)
+        ? { ...result, ok: true }
+        : { ok: true, result };
+      return sendJson(req, res, 200, payload);
+    }
+
+    if (pathname === '/api/flashcard/digest') {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const daysParam = url.searchParams.get('days');
+      const digest = await flashcardBridge.getDigest({
+        days: daysParam !== null && daysParam !== '' ? Number(daysParam) : 7,
+      });
+      return sendJson(req, res, 200, { ok: true, digest });
+    }
+
+    if (pathname.startsWith('/api/flashcard/media/')) {
+      if (!isRead) return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+      const rest = pathname.slice('/api/flashcard/media/'.length);
+      const parts = rest.split('/');
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        return sendError(req, res, 400, 'invalid_path', 'Geçersiz medya yolu');
+      }
+      const kind = parts[0];
+      if (kind !== 'audio' && kind !== 'images') {
+        return sendError(req, res, 400, 'invalid_path', 'Geçersiz medya türü');
+      }
+      let filename;
+      try {
+        filename = decodeURIComponent(parts[1]);
+      } catch {
+        return sendError(req, res, 400, 'invalid_path', 'Geçersiz medya dosya adı');
+      }
+      const media = await flashcardBridge.resolveMediaFile(kind, filename);
+      const sent = sendFileWithRangeAndEtag(req, res, media.absPath, {
+        contentType: media.contentType || mimeTypeFor(filename),
+        extraHeaders: { 'X-Content-Type-Options': 'nosniff' },
+        cacheControl: 'private, max-age=3600',
+      });
+      if (!sent) return sendError(req, res, 404, 'not_found', 'Medya dosyası bulunamadı');
+      return undefined;
     }
 
     if (pathname === '/api/link-preview') {
@@ -1027,18 +1561,37 @@ function createApp(options) {
       return sendError(req, res, 404, 'not_found', 'Bulunamadı');
     }
     if (!stat.isFile()) return sendError(req, res, 404, 'not_found', 'Bulunamadı');
-    res.writeHead(200, {
-      'Content-Type': mimeTypeFor(abs),
-      'Content-Length': stat.size,
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
+    let realPublic;
+    let realAbs;
+    try {
+      realPublic = fs.realpathSync(publicDir);
+      realAbs = fs.realpathSync(abs);
+    } catch {
+      return sendError(req, res, 404, 'not_found', 'Bulunamadı');
+    }
+    if (!isInside(realPublic, realAbs) || realAbs === realPublic) {
+      return sendError(req, res, 400, 'invalid_path', 'Geçersiz yol');
+    }
+    const extraHeaders = { 'X-Content-Type-Options': 'nosniff' };
+    const isIndex = rel.toLowerCase() === 'index.html' || path.basename(realAbs).toLowerCase() === 'index.html';
+    const ext = extensionOf(realAbs);
+    let cacheControl = 'no-cache';
+    if (isIndex) {
+      extraHeaders['X-Frame-Options'] = 'DENY';
+      extraHeaders['Referrer-Policy'] = 'no-referrer';
+      cacheControl = 'no-cache';
+    } else if (['.woff2', '.woff', '.ttf', '.otf'].includes(ext)) {
+      cacheControl = 'public, max-age=86400';
+    } else if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg', '.ico'].includes(ext)) {
+      cacheControl = 'public, max-age=3600';
+    }
+    const sent = sendFileWithRangeAndEtag(req, res, realAbs, {
+      contentType: mimeTypeFor(abs),
+      extraHeaders,
+      cacheControl,
     });
-    if (method === 'HEAD') return res.end();
-    const stream = fs.createReadStream(abs);
-    stream.on('error', () => {
-      try { res.destroy(); } catch { /* yoksay */ }
-    });
-    return stream.pipe(res);
+    if (!sent) return sendError(req, res, 404, 'not_found', 'Bulunamadı');
+    return undefined;
   }
 
   const server = http.createServer((req, res) => {
@@ -1050,6 +1603,10 @@ function createApp(options) {
         return sendError(req, res, 400, 'invalid_path', 'Geçersiz yol');
       }
       const pathname = url.pathname;
+
+      if (enforceLoopbackHost) {
+        assertAllowedHost(req);
+      }
 
       if (pathname === '/favicon.ico' && (req.method === 'GET' || req.method === 'HEAD')) {
         const ico = path.join(publicDir, 'favicon.ico');
@@ -1069,8 +1626,24 @@ function createApp(options) {
       return serveStatic(req, res, pathname);
     })().catch((err) => {
       if (err instanceof vaultLib.HttpError) {
-        if (!res.headersSent) sendError(req, res, err.status, err.code, err.message);
-        else { try { res.end(); } catch { /* yoksay */ } }
+        if (!res.headersSent) {
+          const closingFor413 = err.status === 413 && req.readable && !req.complete;
+          if (closingFor413) res.setHeader('Connection', 'close');
+          sendError(req, res, err.status, err.code, err.message, err.extra);
+          if (closingFor413) {
+            res.once('finish', () => { try { req.destroy(); } catch { /* yoksay */ } });
+          }
+        } else {
+          try { res.end(); } catch { /* yoksay */ }
+        }
+        return;
+      }
+      if (err instanceof FlashcardBridgeError) {
+        if (!res.headersSent) {
+          sendError(req, res, err.statusCode || 500, err.code || 'flashcard_error', err.message);
+        } else {
+          try { res.end(); } catch { /* yoksay */ }
+        }
         return;
       }
       console.error('[murekkep] beklenmeyen hata:', err);
@@ -1088,6 +1661,8 @@ function createApp(options) {
   server.on('close', () => {
     activity.flushAll();
     clearInterval(sseHeartbeat);
+    indexCache.closeAllWatchers();
+    watchedVaults.clear();
     for (const client of sseClients) {
       try { client.end(); } catch { /* yoksay */ }
     }
@@ -1112,9 +1687,13 @@ function startServer(options) {
   const vaultDir = opts.vaultDir || process.env.VAULT_DIR;
   const server = createApp({
     vaultDir,
+    host,
     publicDir: opts.publicDir,
     activityIdleMs: opts.activityIdleMs,
     activityNow: opts.activityNow,
+    snapshotMinIntervalMs: opts.snapshotMinIntervalMs,
+    flashcardBridge: opts.flashcardBridge,
+    flashcardOptions: opts.flashcardOptions,
   });
   server.listen(port, host, () => {
     const addr = server.address();

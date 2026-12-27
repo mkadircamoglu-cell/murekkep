@@ -5,14 +5,485 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 // Obsidian JSON Canvas standart renk kodları (1-6)
 const NODE_COLORS = [
-  { id: "", label: "Varsayılan", swatch: "var(--surface)" },
-  { id: "1", label: "Kırmızı", swatch: "#ef4444" },
-  { id: "2", label: "Turuncu", swatch: "#f97316" },
-  { id: "3", label: "Sarı", swatch: "#eab308" },
-  { id: "4", label: "Yeşil", swatch: "#10b981" },
-  { id: "5", label: "Camgöbeği", swatch: "#06b6d4" },
-  { id: "6", label: "Mor", swatch: "#8b5cf6" },
+  { id: "", label: "Varsayılan", swatch: "var(--surface)", hex: "" },
+  { id: "1", label: "Kırmızı", swatch: "#ef4444", hex: "#ef4444" },
+  { id: "2", label: "Turuncu", swatch: "#f97316", hex: "#f97316" },
+  { id: "3", label: "Sarı", swatch: "#eab308", hex: "#eab308" },
+  { id: "4", label: "Yeşil", swatch: "#10b981", hex: "#10b981" },
+  { id: "5", label: "Camgöbeği", swatch: "#06b6d4", hex: "#06b6d4" },
+  { id: "6", label: "Mor", swatch: "#8b5cf6", hex: "#8b5cf6" },
 ];
+
+const PRESET_COLOR_HEX = Object.fromEntries(
+  NODE_COLORS.filter((c) => c.id && c.hex).map((c) => [c.id, c.hex]),
+);
+
+function isValidHexColor(val) {
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(val || "").trim());
+}
+
+function expandHexColor(val) {
+  const s = String(val || "").trim().toLowerCase();
+  if (!isValidHexColor(s)) return "";
+  if (s.length === 4) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return s;
+}
+
+function resolveCanvasColorHex(color) {
+  if (!color) return "";
+  const s = String(color).trim();
+  if (PRESET_COLOR_HEX[s]) return PRESET_COLOR_HEX[s];
+  return expandHexColor(s);
+}
+
+function isSafeWebUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.href;
+  } catch (_) {
+    return null;
+  }
+}
+
+function ensureCanvasStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById("murekkep-canvas-4b-styles")) return;
+  const st = document.createElement("style");
+  st.id = "murekkep-canvas-4b-styles";
+  st.textContent = `
+.canvas-color-custom {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px dashed var(--ink-3);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: conic-gradient(#ef4444, #eab308, #10b981, #06b6d4, #8b5cf6, #ef4444);
+  flex: none;
+}
+.canvas-color-custom input[type="color"] {
+  position: absolute;
+  inset: -4px;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+.canvas-color-custom.is-active {
+  border: 2px solid var(--ink);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.canvas-marquee {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 40;
+}
+.canvas-node-link-body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+}
+.canvas-node-link-host {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-node-link-url {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-node-link-body.is-unsafe .canvas-node-link-host { color: var(--danger); }
+.canvas-node-md-preview {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 12px 10px;
+  overflow: hidden;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--ink);
+  cursor: text;
+  user-select: text;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  word-break: break-word;
+}
+.canvas-node.is-overflowing:not(.is-expanded) .canvas-node-md-preview {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent 100%);
+}
+.canvas-node.is-expanded {
+  height: auto !important;
+  max-height: 540px;
+  z-index: 35;
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 14px 34px rgba(0, 0, 0, 0.24);
+}
+.canvas-node.is-expanded .canvas-node-md-preview {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding-bottom: 12px;
+}
+.canvas-node.is-expanded .canvas-node-md-preview::-webkit-scrollbar,
+textarea.canvas-node-text::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.canvas-node-more {
+  position: absolute;
+  left: 10px;
+  bottom: 5px;
+  z-index: 4;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 84%, transparent);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 1px;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: border-color 120ms var(--ease), color 120ms var(--ease), background 120ms var(--ease);
+}
+.canvas-node-more:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--paper);
+}
+.canvas-node.is-overflowing:not(.is-expanded) .canvas-node-more {
+  display: inline-flex;
+}
+.canvas-node-md-empty {
+  color: var(--ink-3);
+  font-style: italic;
+}
+.canvas-md-h1 { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.canvas-md-h2 { font-size: 14.5px; font-weight: 700; line-height: 1.3; }
+.canvas-md-h3 { font-size: 13.5px; font-weight: 700; color: var(--ink-2); }
+.canvas-md-p { margin: 0; }
+.canvas-md-li { display: flex; gap: 6px; align-items: baseline; padding-left: 2px; }
+.canvas-md-bullet { color: var(--ink-3); flex: none; font-size: 12px; }
+.canvas-md-check { display: flex; gap: 6px; align-items: baseline; }
+.canvas-md-check-box { flex: none; color: var(--accent); font-size: 12px; }
+.canvas-md-check.is-done { color: var(--ink-3); text-decoration: line-through; }
+.canvas-md-quote {
+  border-left: 2.5px solid var(--accent);
+  padding-left: 8px;
+  color: var(--ink-2);
+  font-style: italic;
+}
+.canvas-md-spacer { height: 5px; }
+.canvas-md-code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.canvas-md-wiki {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+.canvas-node-badge.is-link {
+  background: color-mix(in srgb, #0ea5e9 18%, transparent);
+  color: #0284c7;
+}
+.canvas-node-badge.is-danger {
+  background: var(--danger-soft, rgba(239,68,68,0.16));
+  color: var(--danger);
+}
+`;
+  document.head.appendChild(st);
+}
+
+// ---------------------------------------------------------------- Hafif XSS-Güvenli Markdown Önizleme
+
+function appendInlineMdDom(parent, raw) {
+  const s = String(raw || "");
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[\[[^\]]+\]\]|\*[^*\n]+\*|_[^_\n]+_)/g;
+  let lastIdx = 0;
+  let m;
+  while ((m = tokenRe.exec(s)) !== null) {
+    if (m.index > lastIdx) {
+      parent.appendChild(document.createTextNode(s.slice(lastIdx, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      parent.appendChild(el("code", "canvas-md-code", tok.slice(1, -1)));
+    } else if ((tok.startsWith("**") && tok.endsWith("**")) || (tok.startsWith("__") && tok.endsWith("__"))) {
+      parent.appendChild(el("strong", null, tok.slice(2, -2)));
+    } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
+      parent.appendChild(el("del", null, tok.slice(2, -2)));
+    } else if (tok.startsWith("[[") && tok.endsWith("]]")) {
+      parent.appendChild(el("span", "canvas-md-wiki", tok.slice(2, -2)));
+    } else if ((tok.startsWith("*") && tok.endsWith("*")) || (tok.startsWith("_") && tok.endsWith("_"))) {
+      parent.appendChild(el("em", null, tok.slice(1, -1)));
+    } else {
+      parent.appendChild(document.createTextNode(tok));
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+  if (lastIdx < s.length) {
+    parent.appendChild(document.createTextNode(s.slice(lastIdx)));
+  }
+}
+
+function buildCardMarkdownPreview(text) {
+  const wrap = el("div", "canvas-node-md-preview");
+  const raw = String(text || "");
+  if (!raw.trim()) {
+    wrap.appendChild(el("span", "canvas-node-md-empty", "Not yazın…"));
+    return wrap;
+  }
+  const lines = raw.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+  for (const line of lines) {
+    if (!line.trim()) {
+      wrap.appendChild(el("div", "canvas-md-spacer"));
+      continue;
+    }
+    const hMatch = line.match(/^(#{1,3})\s+(.*)$/);
+    if (hMatch) {
+      const cls = hMatch[1].length === 1 ? "canvas-md-h1" : hMatch[1].length === 2 ? "canvas-md-h2" : "canvas-md-h3";
+      const hEl = el("div", cls);
+      appendInlineMdDom(hEl, hMatch[2]);
+      wrap.appendChild(hEl);
+      continue;
+    }
+    const checkMatch = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.*)$/);
+    if (checkMatch) {
+      const done = checkMatch[1].toLowerCase() === "x";
+      const row = el("div", `canvas-md-check${done ? " is-done" : ""}`);
+      row.appendChild(el("span", "canvas-md-check-box", done ? "☑" : "☐"));
+      const txt = el("span", null);
+      appendInlineMdDom(txt, checkMatch[2]);
+      row.appendChild(txt);
+      wrap.appendChild(row);
+      continue;
+    }
+    const ulMatch = line.match(/^\s*[-*]\s+(.*)$/);
+    if (ulMatch) {
+      const row = el("div", "canvas-md-li");
+      row.appendChild(el("span", "canvas-md-bullet", "•"));
+      const txt = el("span", null);
+      appendInlineMdDom(txt, ulMatch[1]);
+      row.appendChild(txt);
+      wrap.appendChild(row);
+      continue;
+    }
+    const olMatch = line.match(/^\s*(\d+\.)\s+(.*)$/);
+    if (olMatch) {
+      const row = el("div", "canvas-md-li");
+      row.appendChild(el("span", "canvas-md-bullet mono", olMatch[1]));
+      const txt = el("span", null);
+      appendInlineMdDom(txt, olMatch[2]);
+      row.appendChild(txt);
+      wrap.appendChild(row);
+      continue;
+    }
+    const qMatch = line.match(/^\s*>\s?(.*)$/);
+    if (qMatch) {
+      const qEl = el("div", "canvas-md-quote");
+      appendInlineMdDom(qEl, qMatch[1]);
+      wrap.appendChild(qEl);
+      continue;
+    }
+    const p = el("div", "canvas-md-p");
+    appendInlineMdDom(p, line);
+    wrap.appendChild(p);
+  }
+  return wrap;
+}
+
+// ---------------------------------------------------------------- Tuval -> Markdown Taslak Aktarımı
+
+function nodeShortLabel(node) {
+  if (!node) return "Kart";
+  if (node.type === "group") return String(node.label || "Grup").trim() || "Grup";
+  if (node.type === "file") {
+    return String(node.file || "").split("/").pop()?.replace(/\.md$/i, "") || "Not";
+  }
+  if (node.type === "link") {
+    const safe = isSafeWebUrl(node.url);
+    if (!safe) return "Bağlantı";
+    try { return new URL(safe).hostname.replace(/^www\./, "") || safe; } catch (_) { return safe; }
+  }
+  const firstLine = String(node.text || "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
+  if (!firstLine) return "Boş kart";
+  const stripped = firstLine.replace(/^#+\s+/, "");
+  return stripped.length > 48 ? `${stripped.slice(0, 47)}…` : stripped;
+}
+
+function nodeContainsChild(group, child) {
+  if (!group || group.type !== "group" || !child || child.id === group.id) return false;
+  const gw = group.width || 420;
+  const gh = group.height || 280;
+  const gArea = gw * gh;
+  if (child.type === "group" && ((child.width || 420) * (child.height || 280)) >= gArea) return false;
+  const cx = (child.x || 0) + (child.width || 260) / 2;
+  const cy = (child.y || 0) + (child.height || 140) / 2;
+  return cx >= (group.x || 0) && cx <= (group.x || 0) + gw && cy >= (group.y || 0) && cy <= (group.y || 0) + gh;
+}
+
+function sortNodesTopological(nodes, edges) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const indeg = new Map(nodes.map((n) => [n.id, 0]));
+  const adj = new Map(nodes.map((n) => [n.id, []]));
+
+  for (const e of edges) {
+    if (!e || e.fromNode === e.toNode) continue;
+    if (!byId.has(e.fromNode) || !byId.has(e.toNode)) continue;
+    adj.get(e.fromNode).push(e.toNode);
+    indeg.set(e.toNode, (indeg.get(e.toNode) || 0) + 1);
+  }
+
+  const cmpSpatial = (a, b) => ((a.y || 0) - (b.y || 0)) || ((a.x || 0) - (b.x || 0));
+  const queue = nodes.filter((n) => (indeg.get(n.id) || 0) === 0).sort(cmpSpatial);
+  const visited = new Set();
+  const ordered = [];
+
+  while (queue.length) {
+    const cur = queue.shift();
+    if (visited.has(cur.id)) continue;
+    visited.add(cur.id);
+    ordered.push(cur);
+    for (const nextId of adj.get(cur.id) || []) {
+      const d = (indeg.get(nextId) || 0) - 1;
+      indeg.set(nextId, d);
+      if (d === 0 && !visited.has(nextId)) {
+        queue.push(byId.get(nextId));
+        queue.sort(cmpSpatial);
+      }
+    }
+  }
+
+  // Döngüde kalan düğümleri uzamsal (y, x) sırayla ekle
+  const rest = nodes.filter((n) => !visited.has(n.id)).sort(cmpSpatial);
+  ordered.push(...rest);
+  return ordered;
+}
+
+export function canvasToMarkdown(canvasData, title = "") {
+  const nodes = Array.isArray(canvasData?.nodes) ? canvasData.nodes : [];
+  const edges = Array.isArray(canvasData?.edges) ? canvasData.edges : [];
+  const cleanTitle = String(title || "").trim();
+  const sections = [];
+
+  if (cleanTitle) {
+    sections.push(`# ${cleanTitle}`);
+  }
+  if (!nodes.length) {
+    return sections.length ? `${sections.join("\n\n")}\n` : "";
+  }
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const outgoing = new Map();
+  for (const e of edges) {
+    if (!e || !byId.has(e.fromNode) || !byId.has(e.toNode)) continue;
+    if (!outgoing.has(e.fromNode)) outgoing.set(e.fromNode, []);
+    outgoing.get(e.fromNode).push(e);
+  }
+
+  const renderNodeBlock = (node) => {
+    const lines = [];
+    if (node.type === "file") {
+      const name = String(node.file || "").split("/").pop()?.replace(/\.md$/i, "") || "Not";
+      lines.push(`- [[${name}]]`);
+    } else if (node.type === "link") {
+      const safe = isSafeWebUrl(node.url);
+      if (safe) {
+        let label = safe;
+        try { label = new URL(safe).hostname.replace(/^www\./, "") || safe; } catch (_) { /* yok */ }
+        lines.push(`- [${label}](${safe})`);
+      }
+    } else if (node.type === "group") {
+      lines.push(`## ${String(node.label || "Grup").trim() || "Grup"}`);
+    } else {
+      const txt = String(node.text || "").trim();
+      if (txt) lines.push(txt);
+    }
+
+    const outEdges = outgoing.get(node.id) || [];
+    for (const e of outEdges) {
+      const target = byId.get(e.toNode);
+      if (!target) continue;
+      const tLabel = nodeShortLabel(target);
+      const arrow = e.fromEnd === "arrow" && e.toEnd !== "none" ? "↔" : (e.toEnd === "none" && e.fromEnd !== "arrow" ? "—" : "→");
+      const eLabel = e.label ? ` *(${String(e.label).trim()})*` : "";
+      lines.push(`> ${arrow} **${tLabel}**${eLabel}`);
+    }
+    return lines.join("\n").trim();
+  };
+
+  const groups = nodes
+    .filter((n) => n.type === "group")
+    .sort((a, b) => ((a.y || 0) - (b.y || 0)) || ((a.x || 0) - (b.x || 0)));
+
+  const assignedToGroup = new Map(); // childId -> groupId (en küçük grup)
+  const groupsByArea = [...groups].sort((a, b) => ((a.width || 420) * (a.height || 280)) - ((b.width || 420) * (b.height || 280)));
+  for (const n of nodes) {
+    if (n.type === "group") continue;
+    const owner = groupsByArea.find((g) => nodeContainsChild(g, n));
+    if (owner) assignedToGroup.set(n.id, owner.id);
+  }
+
+  // Grup dışı kartları topolojik/(y, x) sırayla aktar
+  const standaloneNodes = nodes.filter((n) => n.type !== "group" && !assignedToGroup.has(n.id));
+  const orderedStandalone = sortNodesTopological(standaloneNodes, edges);
+  for (const node of orderedStandalone) {
+    const block = renderNodeBlock(node);
+    if (block) sections.push(block);
+  }
+
+  // Her grubu ## Başlık ve içindeki sıralı kartlarıyla aktar
+  for (const g of groups) {
+    const gHeader = renderNodeBlock(g);
+    const children = nodes.filter((n) => assignedToGroup.get(n.id) === g.id);
+    const orderedChildren = sortNodesTopological(children, edges);
+    const gParts = [gHeader];
+    for (const c of orderedChildren) {
+      const b = renderNodeBlock(c);
+      if (b) gParts.push(b);
+    }
+    const merged = gParts.filter(Boolean).join("\n\n");
+    if (merged) sections.push(merged);
+  }
+
+  return `${sections.filter(Boolean).join("\n\n")}\n`;
+}
 
 function uid(prefix = "n") {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -66,6 +537,7 @@ function bezierPath(p1, p2) {
 }
 
 export function createCanvasEditor({ root, callbacks = {} }) {
+  ensureCanvasStyles();
   const viewport = root.querySelector("#canvas-viewport");
   const world = root.querySelector("#canvas-world");
   const edgesSvg = root.querySelector("#canvas-edges");
@@ -84,25 +556,95 @@ export function createCanvasEditor({ root, callbacks = {} }) {
   const deleteSelBtn = root.querySelector("#canvas-delete-sel");
   const edgeLabelBtn = root.querySelector("#canvas-edge-label");
 
+  // Faz 4B: index.html düzenlemeden araç çubuğuna eksik kontrolleri ekle
+  const toolbar = addGroupBtn?.parentElement || root.querySelector(".canvas-toolbar");
+
+  let addLinkBtn = root.querySelector("#canvas-add-link");
+  if (!addLinkBtn && toolbar) {
+    addLinkBtn = el("button", "mini-btn", "+ Bağlantı");
+    addLinkBtn.type = "button";
+    addLinkBtn.id = "canvas-add-link";
+    addLinkBtn.title = "Web bağlantısı kartı ekle (http/https)";
+    if (addGroupBtn?.nextSibling) toolbar.insertBefore(addLinkBtn, addGroupBtn.nextSibling);
+    else toolbar.appendChild(addLinkBtn);
+  }
+
+  let edgeArrowsBtn = root.querySelector("#canvas-edge-arrows");
+  if (!edgeArrowsBtn && toolbar) {
+    edgeArrowsBtn = el("button", "mini-btn", "Yön: Tek →");
+    edgeArrowsBtn.type = "button";
+    edgeArrowsBtn.id = "canvas-edge-arrows";
+    edgeArrowsBtn.title = "Ok uçlarını değiştir (Tek yön / Çift yön / Çizgi)";
+    edgeArrowsBtn.hidden = true;
+    if (edgeLabelBtn?.nextSibling) toolbar.insertBefore(edgeArrowsBtn, edgeLabelBtn.nextSibling);
+    else toolbar.appendChild(edgeArrowsBtn);
+  }
+
+  let exportMdBtn = root.querySelector("#canvas-export-md");
+  if (!exportMdBtn && toolbar) {
+    exportMdBtn = el("button", "mini-btn", "Nota Aktar (.md)");
+    exportMdBtn.type = "button";
+    exportMdBtn.id = "canvas-export-md";
+    exportMdBtn.title = "Tuvali sıralı Markdown taslak notuna aktar";
+    if (graphBtn) toolbar.insertBefore(exportMdBtn, graphBtn);
+    else toolbar.appendChild(exportMdBtn);
+  }
+
+  let marqueeEl = viewport?.querySelector(".canvas-marquee") || null;
+  if (!marqueeEl && viewport) {
+    marqueeEl = el("div", "canvas-marquee");
+    marqueeEl.hidden = true;
+    viewport.appendChild(marqueeEl);
+  }
+
   let data = { nodes: [], edges: [] };
   let tx = 80;
   let ty = 80;
   let scale = 1;
-  let selectedNodeId = null;
+  const selectedNodeIds = new Set();
   let selectedEdgeId = null;
+  let editingTextNodeId = null;
+  let expandedNodeId = null;
   let undoStack = [];
   let redoStack = [];
-  let dragging = null; // { kind: 'pan'|'node'|'resize'|'connect', ... }
+  let dragging = null; // { kind: 'pan'|'node'|'resize'|'connect'|'marquee', ... }
   let tempEdgeEl = null;
+  const edgeDomMap = new Map(); // edge.id -> { group, hitPath, visPath, labelBg, labelText, labelWidth }
+  let textUndoTimer = null;
+  let textUndoFieldKey = null;
 
   function cloneData(d) {
     return JSON.parse(JSON.stringify(d));
   }
 
+  function resetTextUndoDebounce() {
+    if (textUndoTimer) {
+      clearTimeout(textUndoTimer);
+      textUndoTimer = null;
+    }
+    textUndoFieldKey = null;
+  }
+
   function pushUndo() {
+    resetTextUndoDebounce();
     undoStack.push(cloneData(data));
     if (undoStack.length > 60) undoStack.shift();
     redoStack = [];
+  }
+
+  function pushUndoDebounced(fieldKey, delayMs = 600) {
+    if (textUndoTimer && textUndoFieldKey === fieldKey) {
+      clearTimeout(textUndoTimer);
+    } else {
+      undoStack.push(cloneData(data));
+      if (undoStack.length > 60) undoStack.shift();
+      redoStack = [];
+      textUndoFieldKey = fieldKey;
+    }
+    textUndoTimer = setTimeout(() => {
+      textUndoTimer = null;
+      textUndoFieldKey = null;
+    }, delayMs);
   }
 
   function notify() {
@@ -110,15 +652,101 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     callbacks.onChange?.(cloneData(data));
   }
 
+  function edgeArrowModeOf(edge) {
+    const hasFrom = edge?.fromEnd === "arrow";
+    const hasTo = edge?.toEnd !== "none";
+    if (hasFrom && hasTo) return "both";
+    if (!hasFrom && !hasTo) return "none";
+    return "single";
+  }
+
+  function edgeArrowLabel(edge) {
+    const mode = edgeArrowModeOf(edge);
+    if (mode === "both") return "Yön: Çift ↔";
+    if (mode === "none") return "Yön: Çizgi —";
+    return "Yön: Tek →";
+  }
+
+  function ensureArrowMarker(hexColor) {
+    if (!edgesSvg || !isValidHexColor(hexColor)) return "";
+    const norm = expandHexColor(hexColor);
+    const id = `canvas-arrow-c-${norm.slice(1)}`;
+    let defs = edgesSvg.querySelector("defs");
+    if (!defs) {
+      defs = document.createElementNS(SVG_NS, "defs");
+      edgesSvg.insertBefore(defs, edgesSvg.firstChild);
+    }
+    if (!defs.querySelector(`#${id}`)) {
+      const marker = document.createElementNS(SVG_NS, "marker");
+      marker.setAttribute("id", id);
+      marker.setAttribute("viewBox", "0 0 10 10");
+      marker.setAttribute("refX", "8");
+      marker.setAttribute("refY", "5");
+      marker.setAttribute("markerWidth", "7");
+      marker.setAttribute("markerHeight", "7");
+      marker.setAttribute("orient", "auto-start-reverse");
+      const mp = document.createElementNS(SVG_NS, "path");
+      mp.setAttribute("d", "M 0 1.5 L 9 5 L 0 8.5 z");
+      mp.setAttribute("fill", norm);
+      marker.appendChild(mp);
+      defs.appendChild(marker);
+    }
+    return `url(#${id})`;
+  }
+
+  function applyEdgeAppearance(visPath, edge, isSel) {
+    const colorHex = resolveCanvasColorHex(edge.color);
+    let markerUrl;
+    if (colorHex) {
+      visPath.style.stroke = colorHex;
+      markerUrl = ensureArrowMarker(colorHex) || (isSel ? "url(#canvas-arrow-active)" : "url(#canvas-arrow)");
+    } else {
+      visPath.style.stroke = "";
+      markerUrl = isSel ? "url(#canvas-arrow-active)" : "url(#canvas-arrow)";
+    }
+
+    if (edge.fromEnd === "arrow") visPath.setAttribute("marker-start", markerUrl);
+    else visPath.removeAttribute("marker-start");
+
+    if (edge.toEnd !== "none") visPath.setAttribute("marker-end", markerUrl);
+    else visPath.removeAttribute("marker-end");
+  }
+
+  function applyNodeColorStyle(card, color) {
+    delete card.dataset.color;
+    delete card.dataset.customColor;
+    card.style.borderColor = "";
+    card.style.background = "";
+    if (!color) return;
+    const s = String(color).trim();
+    if (PRESET_COLOR_HEX[s]) {
+      card.dataset.color = s;
+      return;
+    }
+    const hex = expandHexColor(s);
+    if (hex) {
+      card.dataset.customColor = "1";
+      card.style.borderColor = hex;
+      card.style.background = `color-mix(in srgb, ${hex} 20%, var(--surface))`;
+    }
+  }
+
   function updateMeta() {
     if (metaCount) {
-      metaCount.textContent = `${data.nodes.length} kart · ${data.edges.length} bağlantı`;
+      const selInfo = selectedNodeIds.size > 1 ? ` · ${selectedNodeIds.size} seçili` : "";
+      metaCount.textContent = `${data.nodes.length} kart · ${data.edges.length} bağlantı${selInfo}`;
     }
     if (zoomLabel) {
       zoomLabel.textContent = `${Math.round(scale * 100)}%`;
     }
-    if (deleteSelBtn) deleteSelBtn.hidden = !selectedNodeId && !selectedEdgeId;
+    const hasSel = selectedNodeIds.size > 0 || !!selectedEdgeId;
+    if (deleteSelBtn) deleteSelBtn.hidden = !hasSel;
     if (edgeLabelBtn) edgeLabelBtn.hidden = !selectedEdgeId;
+    if (edgeArrowsBtn) {
+      const selEdge = selectedEdgeId ? data.edges.find((ed) => ed.id === selectedEdgeId) : null;
+      edgeArrowsBtn.hidden = !selEdge;
+      if (selEdge) edgeArrowsBtn.textContent = edgeArrowLabel(selEdge);
+    }
     renderColorBar();
   }
 
@@ -149,26 +777,85 @@ export function createCanvasEditor({ root, callbacks = {} }) {
 
   function renderColorBar() {
     if (!colorBar) return;
-    const node = selectedNodeId ? data.nodes.find((n) => n.id === selectedNodeId) : null;
-    colorBar.hidden = !node;
-    if (!node) return;
+    const selNodes = data.nodes.filter((n) => selectedNodeIds.has(n.id));
+    const selEdge = !selNodes.length && selectedEdgeId
+      ? data.edges.find((ed) => ed.id === selectedEdgeId)
+      : null;
+
+    colorBar.hidden = !selNodes.length && !selEdge;
+    if (colorBar.hidden) return;
     colorBar.textContent = "";
+
+    const currentColor = selNodes.length
+      ? (selNodes[0].color || "")
+      : (selEdge?.color || "");
+    const isCustomActive = isValidHexColor(currentColor) && !PRESET_COLOR_HEX[currentColor];
+
     for (const c of NODE_COLORS) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `canvas-color-dot${(node.color || "") === c.id ? " is-active" : ""}`;
+      b.className = `canvas-color-dot${currentColor === c.id ? " is-active" : ""}`;
       b.style.background = c.swatch;
-      b.title = c.label;
-      b.setAttribute("aria-label", `Kart rengi: ${c.label}`);
+      b.title = selEdge ? `Ok rengi: ${c.label}` : c.label;
+      b.setAttribute("aria-label", `${selEdge ? "Ok rengi" : "Kart rengi"}: ${c.label}`);
       b.addEventListener("click", () => {
         pushUndo();
-        if (c.id) node.color = c.id;
-        else delete node.color;
+        if (selNodes.length) {
+          for (const n of selNodes) {
+            if (c.id) n.color = c.id;
+            else delete n.color;
+          }
+        } else if (selEdge) {
+          if (c.id) selEdge.color = c.id;
+          else delete selEdge.color;
+        }
         renderAll();
         notify();
       });
       colorBar.appendChild(b);
     }
+
+    // Özel #RRGGBB renk seçici
+    const customWrap = el("label", `canvas-color-custom${isCustomActive ? " is-active" : ""}`);
+    customWrap.title = selEdge ? "Özel ok rengi (#RRGGBB)" : "Özel kart rengi (#RRGGBB)";
+    const colorIn = document.createElement("input");
+    colorIn.type = "color";
+    colorIn.value = expandHexColor(currentColor) || "#38bdf8";
+    colorIn.setAttribute("aria-label", selEdge ? "Özel ok rengi" : "Özel kart rengi");
+    colorIn.addEventListener("input", () => {
+      const hex = expandHexColor(colorIn.value);
+      if (!hex) return;
+      const key = selNodes.length ? `color:${[...selectedNodeIds].sort().join(",")}` : `ecolor:${selEdge?.id}`;
+      pushUndoDebounced(key, 400);
+      if (selNodes.length) {
+        for (const n of selNodes) {
+          n.color = hex;
+          const cardEl = nodesLayer?.querySelector(`.canvas-node[data-node-id="${n.id}"]`);
+          if (cardEl) applyNodeColorStyle(cardEl, hex);
+        }
+      } else if (selEdge) {
+        selEdge.color = hex;
+        const entry = edgeDomMap.get(selEdge.id);
+        if (entry) applyEdgeAppearance(entry.visPath, selEdge, true);
+      }
+      colorBar.querySelectorAll(".canvas-color-dot").forEach((d) => d.classList.remove("is-active"));
+      customWrap.classList.add("is-active");
+      callbacks.onChange?.(cloneData(data));
+    });
+    colorIn.addEventListener("change", () => {
+      resetTextUndoDebounce();
+      const hex = expandHexColor(colorIn.value);
+      if (!hex) return;
+      if (selNodes.length) {
+        for (const n of selNodes) n.color = hex;
+      } else if (selEdge) {
+        selEdge.color = hex;
+      }
+      renderAll();
+      notify();
+    });
+    customWrap.appendChild(colorIn);
+    colorBar.appendChild(customWrap);
   }
 
   function renderEdges() {
@@ -176,6 +863,7 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     // Defs (arrow markers) koru, geri kalanı temizle
     const defs = edgesSvg.querySelector("defs");
     edgesSvg.textContent = "";
+    edgeDomMap.clear();
     if (defs) edgesSvg.appendChild(defs);
 
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
@@ -205,46 +893,91 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       const pathEl = document.createElementNS(SVG_NS, "path");
       pathEl.setAttribute("d", d);
       pathEl.setAttribute("fill", "none");
-      pathEl.setAttribute("marker-end", isSel ? "url(#canvas-arrow-active)" : "url(#canvas-arrow)");
       pathEl.classList.add("canvas-edge-path");
+      applyEdgeAppearance(pathEl, edge, isSel);
 
       g.appendChild(hit);
       g.appendChild(pathEl);
 
+      let labelBg = null;
+      let labelText = null;
+      let labelWidth = 0;
       if (edge.label) {
-        const bg = document.createElementNS(SVG_NS, "rect");
-        const txt = document.createElementNS(SVG_NS, "text");
-        txt.setAttribute("x", String(Math.round(midX)));
-        txt.setAttribute("y", String(Math.round(midY)));
-        txt.setAttribute("text-anchor", "middle");
-        txt.setAttribute("dominant-baseline", "central");
-        txt.classList.add("canvas-edge-label");
-        txt.textContent = edge.label;
-        const w = Math.max(36, edge.label.length * 7.2 + 16);
-        bg.setAttribute("x", String(Math.round(midX - w / 2)));
-        bg.setAttribute("y", String(Math.round(midY - 12)));
-        bg.setAttribute("width", String(Math.round(w)));
-        bg.setAttribute("height", "24");
-        bg.setAttribute("rx", "6");
-        bg.classList.add("canvas-edge-label-bg");
-        g.appendChild(bg);
-        g.appendChild(txt);
+        labelBg = document.createElementNS(SVG_NS, "rect");
+        labelText = document.createElementNS(SVG_NS, "text");
+        labelText.setAttribute("x", String(Math.round(midX)));
+        labelText.setAttribute("y", String(Math.round(midY)));
+        labelText.setAttribute("text-anchor", "middle");
+        labelText.setAttribute("dominant-baseline", "central");
+        labelText.classList.add("canvas-edge-label");
+        labelText.textContent = edge.label;
+        labelWidth = Math.max(36, edge.label.length * 7.2 + 16);
+        labelBg.setAttribute("x", String(Math.round(midX - labelWidth / 2)));
+        labelBg.setAttribute("y", String(Math.round(midY - 12)));
+        labelBg.setAttribute("width", String(Math.round(labelWidth)));
+        labelBg.setAttribute("height", "24");
+        labelBg.setAttribute("rx", "6");
+        labelBg.classList.add("canvas-edge-label-bg");
+        g.appendChild(labelBg);
+        g.appendChild(labelText);
       }
 
       g.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
         selectedEdgeId = edge.id;
-        selectedNodeId = null;
-        renderAll();
+        selectedNodeIds.clear();
+        syncSelectionClasses();
       });
       g.addEventListener("dblclick", (e) => {
         e.stopPropagation();
         void promptEditEdgeLabel(edge);
       });
 
+      edgeDomMap.set(edge.id, { group: g, hitPath: hit, visPath: pathEl, labelBg, labelText, labelWidth });
       edgesSvg.appendChild(g);
     }
     if (tempEdgeEl) edgesSvg.appendChild(tempEdgeEl);
+  }
+
+  function updateEdgesForNodes(nodeIds) {
+    if (!nodeIds || !nodeIds.size) return;
+    if (edgeDomMap.size === 0 && data.edges.length > 0) {
+      renderEdges();
+      return;
+    }
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    for (const edge of data.edges) {
+      if (!nodeIds.has(edge.fromNode) && !nodeIds.has(edge.toNode)) continue;
+      const entry = edgeDomMap.get(edge.id);
+      if (!entry) continue;
+      const a = byId.get(edge.fromNode);
+      const b = byId.get(edge.toNode);
+      if (!a || !b) continue;
+      const fallback = autoSides(a, b);
+      const p1 = sideAnchor(a, edge.fromSide || fallback.fromSide);
+      const p2 = sideAnchor(b, edge.toSide || fallback.toSide);
+      const { d, midX, midY } = bezierPath(p1, p2);
+      entry.hitPath.setAttribute("d", d);
+      entry.visPath.setAttribute("d", d);
+      if (entry.labelText) {
+        entry.labelText.setAttribute("x", String(Math.round(midX)));
+        entry.labelText.setAttribute("y", String(Math.round(midY)));
+      }
+      if (entry.labelBg) {
+        entry.labelBg.setAttribute("x", String(Math.round(midX - entry.labelWidth / 2)));
+        entry.labelBg.setAttribute("y", String(Math.round(midY - 12)));
+      }
+    }
+  }
+
+  function syncEdgeSelectionClasses() {
+    const edgeById = new Map(data.edges.map((ed) => [ed.id, ed]));
+    for (const [edgeId, entry] of edgeDomMap) {
+      const isSel = edgeId === selectedEdgeId;
+      entry.group.classList.toggle("is-selected", isSel);
+      const edge = edgeById.get(edgeId);
+      if (edge) applyEdgeAppearance(entry.visPath, edge, isSel);
+    }
   }
 
   function childrenOfGroup(group) {
@@ -290,10 +1023,11 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     const offset = (kids.length % 5) * 20;
     const cx = group.x + 24 + offset;
     const cy = group.y + 50 + offset;
-    // Kart sığmıyorsa grubu hafifçe büyüt
+    // Kart ekleme ve grup büyütme tek bir geri-alma adımında saklanır
+    pushUndo();
     if (cx + 260 + 20 > group.x + group.width) group.width = Math.round(cx + 280 - group.x);
     if (cy + 140 + 20 > group.y + group.height) group.height = Math.round(cy + 160 - group.y);
-    addTextCardAt(cx, cy);
+    addTextCardAt(cx, cy, { skipUndo: true });
   }
 
   function renderNodes() {
@@ -310,14 +1044,18 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     ];
 
     for (const node of ordered) {
-      const isSel = node.id === selectedNodeId;
+      const isSel = selectedNodeIds.has(node.id);
       const card = el("div", `canvas-node canvas-node-${node.type}${isSel ? " is-selected" : ""}`);
       card.dataset.nodeId = node.id;
-      if (node.color) card.dataset.color = node.color;
+      applyNodeColorStyle(card, node.color);
       card.style.left = `${node.x}px`;
       card.style.top = `${node.y}px`;
       card.style.width = `${node.width}px`;
       card.style.height = `${node.height}px`;
+      card.style.minHeight = `${node.height}px`;
+      if (node.type === "text" && (editingTextNodeId === node.id || expandedNodeId === node.id)) {
+        card.classList.add("is-expanded");
+      }
 
       // Üst sürükleme tutamacı
       const head = el("div", "canvas-node-head");
@@ -330,9 +1068,11 @@ export function createCanvasEditor({ root, callbacks = {} }) {
         inp.setAttribute("aria-label", "Grup adı");
         inp.addEventListener("pointerdown", (e) => e.stopPropagation());
         inp.addEventListener("input", () => {
+          pushUndoDebounced(`group:${node.id}`);
           node.label = inp.value;
           notify();
         });
+        inp.addEventListener("blur", resetTextUndoDebounce);
         head.appendChild(inp);
 
         const kidsCount = childrenOfGroup(node).length;
@@ -364,6 +1104,19 @@ export function createCanvasEditor({ root, callbacks = {} }) {
           if (node.file) callbacks.onOpenNote?.(node.file);
         });
         head.appendChild(openBtn);
+      } else if (node.type === "link") {
+        const safeUrl = isSafeWebUrl(node.url);
+        const badge = el("span", `canvas-node-badge mono${safeUrl ? " is-link" : " is-danger"}`, safeUrl ? "BAĞLANTI" : "ENGEL");
+        head.appendChild(badge);
+        if (safeUrl) {
+          const openBtn = el("button", "canvas-node-open mono", "Aç ↗");
+          openBtn.type = "button";
+          openBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+          openBtn.addEventListener("click", () => {
+            window.open(safeUrl, "_blank", "noopener,noreferrer");
+          });
+          head.appendChild(openBtn);
+        }
       } else {
         head.appendChild(el("span", "canvas-node-grip", "⋯"));
       }
@@ -382,24 +1135,77 @@ export function createCanvasEditor({ root, callbacks = {} }) {
         });
         card.appendChild(gBody);
       } else if (node.type === "text") {
-        const ta = document.createElement("textarea");
-        ta.className = "canvas-node-text";
-        ta.value = node.text || "";
-        ta.placeholder = "Not yazın…";
-        ta.setAttribute("aria-label", "Harita kartı metni");
-        ta.addEventListener("pointerdown", (e) => {
+        if (editingTextNodeId === node.id) {
+          const ta = document.createElement("textarea");
+          ta.className = "canvas-node-text";
+          ta.value = node.text || "";
+          ta.placeholder = "Not yazın… (Markdown destekli)";
+          ta.setAttribute("aria-label", "Harita kartı metni");
+          ta.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+            if (!selectedNodeIds.has(node.id) || selectedNodeIds.size > 1) {
+              selectedNodeIds.clear();
+              selectedNodeIds.add(node.id);
+              selectedEdgeId = null;
+              syncSelectionClasses();
+            }
+          });
+          ta.addEventListener("input", () => {
+            pushUndoDebounced(`text:${node.id}`);
+            node.text = ta.value;
+            autoSizeCardTextarea(ta, node);
+            notify();
+          });
+          ta.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              ta.blur();
+            }
+          });
+          ta.addEventListener("blur", () => {
+            resetTextUndoDebounce();
+            if (editingTextNodeId === node.id) {
+              editingTextNodeId = null;
+              const preview = buildCardMarkdownPreview(node.text || "");
+              preview.addEventListener("dblclick", (ev) => {
+                ev.stopPropagation();
+                enterTextEditMode(node.id);
+              });
+              ta.replaceWith(preview);
+              requestAnimationFrame(() => {
+                syncNodeOverflow(card, node);
+                syncExpandedClasses();
+              });
+            }
+          });
+          card.appendChild(ta);
+          requestAnimationFrame(() => autoSizeCardTextarea(ta, node));
+        } else {
+          const preview = buildCardMarkdownPreview(node.text || "");
+          preview.addEventListener("dblclick", (e) => {
+            e.stopPropagation();
+            enterTextEditMode(node.id);
+          });
+          card.appendChild(preview);
+        }
+
+        const moreBtn = el("button", "canvas-node-more", "⋯");
+        moreBtn.type = "button";
+        moreBtn.title = "Tüm içeriği göster";
+        moreBtn.setAttribute("aria-label", "Kart içeriğinin tamamını göster");
+        moreBtn.addEventListener("pointerdown", (e) => {
           e.stopPropagation();
-          if (selectedNodeId !== node.id) {
-            selectedNodeId = node.id;
-            selectedEdgeId = null;
-            syncSelectionClasses();
-          }
+          e.preventDefault();
         });
-        ta.addEventListener("input", () => {
-          node.text = ta.value;
-          notify();
+        moreBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectedNodeIds.clear();
+          selectedNodeIds.add(node.id);
+          selectedEdgeId = null;
+          expandedNodeId = node.id;
+          syncSelectionClasses();
         });
-        card.appendChild(ta);
+        card.appendChild(moreBtn);
       } else if (node.type === "file") {
         const body = el("div", "canvas-node-file-body");
         const title = String(node.file || "").split("/").pop()?.replace(/\.md$/i, "") || "Not";
@@ -409,6 +1215,24 @@ export function createCanvasEditor({ root, callbacks = {} }) {
           e.stopPropagation();
           if (node.file) callbacks.onOpenNote?.(node.file);
         });
+        card.appendChild(body);
+      } else if (node.type === "link") {
+        const safeUrl = isSafeWebUrl(node.url);
+        const body = el("div", `canvas-node-link-body${safeUrl ? "" : " is-unsafe"}`);
+        if (safeUrl) {
+          let host = safeUrl;
+          try { host = new URL(safeUrl).hostname.replace(/^www\./, ""); } catch (_) { /* yok */ }
+          body.appendChild(el("strong", "canvas-node-link-host", host));
+          body.appendChild(el("span", "canvas-node-link-url mono", safeUrl));
+          body.title = safeUrl;
+          body.addEventListener("dblclick", (e) => {
+            e.stopPropagation();
+            window.open(safeUrl, "_blank", "noopener,noreferrer");
+          });
+        } else {
+          body.appendChild(el("strong", "canvas-node-link-host", "Güvensiz bağlantı engellendi"));
+          body.appendChild(el("span", "canvas-node-link-url mono", "Yalnızca http:// ve https:// desteklenir"));
+        }
         card.appendChild(body);
       }
 
@@ -434,8 +1258,10 @@ export function createCanvasEditor({ root, callbacks = {} }) {
         e.stopPropagation();
         e.preventDefault();
         pushUndo();
-        selectedNodeId = node.id;
+        selectedNodeIds.clear();
+        selectedNodeIds.add(node.id);
         selectedEdgeId = null;
+        if (expandedNodeId === node.id) expandedNodeId = null;
         syncSelectionClasses();
         dragging = {
           kind: "resize",
@@ -449,44 +1275,134 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       });
       card.appendChild(resizeHandle);
 
-      // Kart / Grup taşıma (grup taşınınca içindeki tüm kartlar birlikte hareket eder)
+      // Kart / Grup taşıma (çoklu seçim ve grup içindeki tüm kartlar birlikte hareket eder)
       card.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         e.stopPropagation();
-        selectedNodeId = node.id;
+        const wasAlreadyOnlySelected = selectedNodeIds.size === 1 && selectedNodeIds.has(node.id);
+        if (e.shiftKey) {
+          if (selectedNodeIds.has(node.id)) selectedNodeIds.delete(node.id);
+          else selectedNodeIds.add(node.id);
+          selectedEdgeId = null;
+          syncSelectionClasses();
+          return;
+        }
+        if (!selectedNodeIds.has(node.id)) {
+          selectedNodeIds.clear();
+          selectedNodeIds.add(node.id);
+        }
         selectedEdgeId = null;
         syncSelectionClasses();
+
+        // Çoklu seçim veya grup üyelerini tekilleştirerek topla
+        const dragMap = new Map();
+        const addMember = (n) => {
+          if (!n || dragMap.has(n.id)) return;
+          const elCard = nodesLayer.querySelector(`.canvas-node[data-node-id="${n.id}"]`);
+          dragMap.set(n.id, { node: n, cardEl: elCard, origX: n.x, origY: n.y });
+        };
+        for (const sid of selectedNodeIds) {
+          const sn = data.nodes.find((x) => x.id === sid);
+          if (!sn) continue;
+          addMember(sn);
+          if (sn.type === "group") {
+            for (const kid of childrenOfGroup(sn)) addMember(kid);
+          }
+        }
+        if (!dragMap.has(node.id)) addMember(node);
+
+        const members = [...dragMap.values()].filter((m) => m.node.id !== node.id);
+        const movedIds = new Set(dragMap.keys());
         pushUndo();
-        const members = node.type === "group"
-          ? childrenOfGroup(node).map((m) => ({
-            node: m,
-            cardEl: nodesLayer.querySelector(`.canvas-node[data-node-id="${m.id}"]`),
-            origX: m.x,
-            origY: m.y,
-          }))
-          : [];
         dragging = {
           kind: "node",
           node,
           cardEl: card,
           members,
+          movedIds,
           startX: e.clientX,
           startY: e.clientY,
           origX: node.x,
           origY: node.y,
           moved: false,
+          wasAlreadyOnlySelected,
+          clickedPreview: node.type === "text" && editingTextNodeId !== node.id && !!e.target?.closest?.(".canvas-node-md-preview"),
         };
       });
 
       nodesLayer.appendChild(card);
     }
+    requestAnimationFrame(syncAllNodeOverflows);
+  }
+
+  function autoSizeCardTextarea(ta, node) {
+    if (!ta || !node) return;
+    const minH = Math.max(40, (node.height || 140) - 30);
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(500, Math.max(minH, ta.scrollHeight))}px`;
+  }
+
+  function syncNodeOverflow(cardEl, node) {
+    if (!cardEl || !node || node.type !== "text") return;
+    const preview = cardEl.querySelector(".canvas-node-md-preview");
+    if (!preview) {
+      cardEl.classList.remove("is-overflowing");
+      return;
+    }
+    const headEl = cardEl.querySelector(".canvas-node-head");
+    const availH = Math.max(20, (node.height || 140) - (headEl?.offsetHeight || 24) - 4);
+    const overflowing = preview.scrollHeight > availH + 2;
+    cardEl.classList.toggle("is-overflowing", overflowing);
+    if (!overflowing && expandedNodeId === node.id) {
+      expandedNodeId = null;
+      cardEl.classList.remove("is-expanded");
+    }
+  }
+
+  function syncAllNodeOverflows() {
+    if (!nodesLayer) return;
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    for (const cardEl of nodesLayer.querySelectorAll(".canvas-node.canvas-node-text")) {
+      const node = byId.get(cardEl.dataset.nodeId);
+      if (node) syncNodeOverflow(cardEl, node);
+    }
+    syncExpandedClasses();
+  }
+
+  function syncExpandedClasses() {
+    if (!nodesLayer) return;
+    for (const elNode of nodesLayer.querySelectorAll(".canvas-node")) {
+      const id = elNode.dataset.nodeId;
+      const shouldExpand = id === editingTextNodeId || (id === expandedNodeId && elNode.classList.contains("is-overflowing"));
+      elNode.classList.toggle("is-expanded", shouldExpand);
+    }
+  }
+
+  function enterTextEditMode(nodeId) {
+    editingTextNodeId = nodeId;
+    expandedNodeId = nodeId;
+    selectedNodeIds.clear();
+    selectedNodeIds.add(nodeId);
+    selectedEdgeId = null;
+    renderNodes();
+    syncEdgeSelectionClasses();
+    updateMeta();
+    const ta = nodesLayer.querySelector(`.canvas-node[data-node-id="${nodeId}"] textarea`);
+    if (ta) {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
   }
 
   function syncSelectionClasses() {
-    for (const elNode of nodesLayer.querySelectorAll(".canvas-node")) {
-      elNode.classList.toggle("is-selected", elNode.dataset.nodeId === selectedNodeId);
+    if (expandedNodeId && (!selectedNodeIds.has(expandedNodeId) || selectedNodeIds.size !== 1)) {
+      expandedNodeId = null;
     }
-    renderEdges();
+    for (const elNode of nodesLayer.querySelectorAll(".canvas-node")) {
+      elNode.classList.toggle("is-selected", selectedNodeIds.has(elNode.dataset.nodeId));
+    }
+    syncExpandedClasses();
+    syncEdgeSelectionClasses();
     updateMeta();
   }
 
@@ -536,8 +1452,27 @@ export function createCanvasEditor({ root, callbacks = {} }) {
 
   viewport?.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.button !== 1) return;
-    selectedNodeId = null;
     selectedEdgeId = null;
+    if (e.button === 0 && e.shiftKey) {
+      e.preventDefault();
+      selectedNodeIds.clear();
+      syncSelectionClasses();
+      const rect = viewport.getBoundingClientRect();
+      if (marqueeEl) {
+        marqueeEl.hidden = false;
+        marqueeEl.style.left = `${e.clientX - rect.left}px`;
+        marqueeEl.style.top = `${e.clientY - rect.top}px`;
+        marqueeEl.style.width = "0px";
+        marqueeEl.style.height = "0px";
+      }
+      dragging = {
+        kind: "marquee",
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+      return;
+    }
+    selectedNodeIds.clear();
     syncSelectionClasses();
     dragging = {
       kind: "pan",
@@ -571,6 +1506,30 @@ export function createCanvasEditor({ root, callbacks = {} }) {
 
   window.addEventListener("pointermove", (e) => {
     if (!dragging) return;
+    if (dragging.kind === "marquee" && viewport) {
+      const rect = viewport.getBoundingClientRect();
+      const x1 = Math.min(dragging.startX, e.clientX);
+      const y1 = Math.min(dragging.startY, e.clientY);
+      const x2 = Math.max(dragging.startX, e.clientX);
+      const y2 = Math.max(dragging.startY, e.clientY);
+      if (marqueeEl) {
+        marqueeEl.style.left = `${x1 - rect.left}px`;
+        marqueeEl.style.top = `${y1 - rect.top}px`;
+        marqueeEl.style.width = `${x2 - x1}px`;
+        marqueeEl.style.height = `${y2 - y1}px`;
+      }
+      const w1 = clientToWorld(x1, y1);
+      const w2 = clientToWorld(x2, y2);
+      selectedNodeIds.clear();
+      for (const n of data.nodes) {
+        const nw = n.width || 260;
+        const nh = n.height || 140;
+        const intersects = !(n.x + nw < w1.x || n.x > w2.x || n.y + nh < w1.y || n.y > w2.y);
+        if (intersects) selectedNodeIds.add(n.id);
+      }
+      syncSelectionClasses();
+      return;
+    }
     if (dragging.kind === "pan") {
       tx = dragging.origTx + (e.clientX - dragging.startX);
       ty = dragging.origTy + (e.clientY - dragging.startY);
@@ -604,7 +1563,7 @@ export function createCanvasEditor({ root, callbacks = {} }) {
           gEl.classList.toggle("is-drop-target", !!inside);
         }
       }
-      renderEdges();
+      updateEdgesForNodes(dragging.movedIds);
       return;
     }
     if (dragging.kind === "resize") {
@@ -614,7 +1573,9 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       dragging.node.height = Math.max(80, Math.round(dragging.origH + dy));
       dragging.cardEl.style.width = `${dragging.node.width}px`;
       dragging.cardEl.style.height = `${dragging.node.height}px`;
-      renderEdges();
+      dragging.cardEl.style.minHeight = `${dragging.node.height}px`;
+      syncNodeOverflow(dragging.cardEl, dragging.node);
+      updateEdgesForNodes(new Set([dragging.node.id]));
       return;
     }
     if (dragging.kind === "connect" && tempEdgeEl) {
@@ -632,6 +1593,10 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     dragging = null;
     viewport?.classList.remove("is-panning");
 
+    if (d.kind === "marquee") {
+      if (marqueeEl) marqueeEl.hidden = true;
+      return;
+    }
     if (d.kind === "node") {
       for (const gEl of nodesLayer.querySelectorAll(".canvas-node-group.is-drop-target")) {
         gEl.classList.remove("is-drop-target");
@@ -642,6 +1607,15 @@ export function createCanvasEditor({ root, callbacks = {} }) {
         notify();
       } else {
         undoStack.pop();
+        if (d.clickedPreview) {
+          const isOver = d.cardEl?.classList.contains("is-overflowing");
+          if (isOver && expandedNodeId !== d.node.id) {
+            expandedNodeId = d.node.id;
+            syncExpandedClasses();
+          } else if (d.wasAlreadyOnlySelected) {
+            enterTextEditMode(d.node.id);
+          }
+        }
       }
       return;
     }
@@ -673,7 +1647,7 @@ export function createCanvasEditor({ root, callbacks = {} }) {
             };
             data.edges.push(newEdge);
             selectedEdgeId = newEdge.id;
-            selectedNodeId = null;
+            selectedNodeIds.clear();
             renderAll();
             notify();
           }
@@ -682,8 +1656,8 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     }
   });
 
-  function addTextCardAt(x, y) {
-    pushUndo();
+  function addTextCardAt(x, y, { skipUndo = false } = {}) {
+    if (!skipUndo) pushUndo();
     const node = {
       id: uid("n"),
       type: "text",
@@ -694,8 +1668,10 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       text: "",
     };
     data.nodes.push(node);
-    selectedNodeId = node.id;
+    selectedNodeIds.clear();
+    selectedNodeIds.add(node.id);
     selectedEdgeId = null;
+    editingTextNodeId = node.id;
     renderAll();
     notify();
     const ta = nodesLayer.querySelector(`.canvas-node[data-node-id="${node.id}"] textarea`);
@@ -714,8 +1690,10 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       label: "Yeni Grup",
     };
     data.nodes.push(node);
-    selectedNodeId = node.id;
+    selectedNodeIds.clear();
+    selectedNodeIds.add(node.id);
     selectedEdgeId = null;
+    editingTextNodeId = null;
     renderAll();
     notify();
   }
@@ -735,18 +1713,96 @@ export function createCanvasEditor({ root, callbacks = {} }) {
       height: 112,
     };
     data.nodes.push(node);
-    selectedNodeId = node.id;
+    selectedNodeIds.clear();
+    selectedNodeIds.add(node.id);
     selectedEdgeId = null;
+    editingTextNodeId = null;
     renderAll();
     notify();
   }
 
+  async function addLinkCardPrompt() {
+    let raw = null;
+    if (callbacks.prompt) {
+      raw = await callbacks.prompt({
+        title: "Web bağlantısı ekle",
+        message: "Kart olarak eklenecek http:// veya https:// bağlantısını girin.",
+        placeholder: "https://ornek.com",
+        defaultValue: "",
+        confirmLabel: "Ekle",
+      });
+    } else if (typeof window !== "undefined" && typeof window.prompt === "function") {
+      raw = window.prompt("Bağlantı URL'si (http:// veya https://):", "");
+    }
+    if (raw === null) return;
+    const safeUrl = isSafeWebUrl(raw);
+    if (!safeUrl) {
+      callbacks.onToast?.("Yalnızca geçerli http:// veya https:// bağlantıları eklenebilir.", "error");
+      return;
+    }
+    const c = viewportCenterWorld();
+    const offset = (data.nodes.length % 5) * 24;
+    pushUndo();
+    const node = {
+      id: uid("l"),
+      type: "link",
+      url: safeUrl,
+      x: Math.round(c.x - 140 + offset),
+      y: Math.round(c.y - 59 + offset),
+      width: 280,
+      height: 118,
+    };
+    data.nodes.push(node);
+    selectedNodeIds.clear();
+    selectedNodeIds.add(node.id);
+    selectedEdgeId = null;
+    editingTextNodeId = null;
+    renderAll();
+    notify();
+  }
+
+  function duplicateSelection() {
+    if (!selectedNodeIds.size) return false;
+    const toClone = data.nodes.filter((n) => selectedNodeIds.has(n.id));
+    if (!toClone.length) return false;
+    pushUndo();
+    const idMap = new Map();
+    const newIds = [];
+    for (const orig of toClone) {
+      const copy = cloneData(orig);
+      const prefix = orig.type === "group" ? "g" : orig.type === "file" ? "f" : orig.type === "link" ? "l" : "n";
+      copy.id = uid(prefix);
+      copy.x = Math.round((orig.x || 0) + 28);
+      copy.y = Math.round((orig.y || 0) + 28);
+      idMap.set(orig.id, copy.id);
+      data.nodes.push(copy);
+      newIds.push(copy.id);
+    }
+    for (const ed of [...data.edges]) {
+      if (idMap.has(ed.fromNode) && idMap.has(ed.toNode)) {
+        const copyEdge = cloneData(ed);
+        copyEdge.id = uid("e");
+        copyEdge.fromNode = idMap.get(ed.fromNode);
+        copyEdge.toNode = idMap.get(ed.toNode);
+        data.edges.push(copyEdge);
+      }
+    }
+    selectedNodeIds.clear();
+    for (const id of newIds) selectedNodeIds.add(id);
+    selectedEdgeId = null;
+    editingTextNodeId = null;
+    renderAll();
+    notify();
+    return true;
+  }
+
   function deleteSelection() {
-    if (selectedNodeId) {
+    if (selectedNodeIds.size > 0) {
       pushUndo();
-      data.nodes = data.nodes.filter((n) => n.id !== selectedNodeId);
-      data.edges = data.edges.filter((ed) => ed.fromNode !== selectedNodeId && ed.toNode !== selectedNodeId);
-      selectedNodeId = null;
+      data.nodes = data.nodes.filter((n) => !selectedNodeIds.has(n.id));
+      data.edges = data.edges.filter((ed) => !selectedNodeIds.has(ed.fromNode) && !selectedNodeIds.has(ed.toNode));
+      selectedNodeIds.clear();
+      editingTextNodeId = null;
       renderAll();
       notify();
       return true;
@@ -793,8 +1849,9 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     if (!undoStack.length) return false;
     redoStack.push(cloneData(data));
     data = undoStack.pop();
-    selectedNodeId = null;
+    selectedNodeIds.clear();
     selectedEdgeId = null;
+    editingTextNodeId = null;
     renderAll();
     notify();
     return true;
@@ -804,8 +1861,9 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     if (!redoStack.length) return false;
     undoStack.push(cloneData(data));
     data = redoStack.pop();
-    selectedNodeId = null;
+    selectedNodeIds.clear();
     selectedEdgeId = null;
+    editingTextNodeId = null;
     renderAll();
     notify();
     return true;
@@ -822,8 +1880,32 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     addGroupAt(c.x - 210, c.y - 140);
   });
 
+  addLinkBtn?.addEventListener("click", () => {
+    void addLinkCardPrompt();
+  });
+
   addNoteBtn?.addEventListener("click", () => {
     callbacks.onPickNote?.((notePath) => addFileCard(notePath));
+  });
+
+  exportMdBtn?.addEventListener("click", () => {
+    const title = (titleInput?.value || "").trim() || "Tuval Taslağı";
+    const md = canvasToMarkdown(data, title);
+    if (callbacks.onExportMarkdown) {
+      callbacks.onExportMarkdown(title, md);
+      return;
+    }
+    // Geri dönüş: kanca bağlı değilse .md taslak indir
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = title.replace(/[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ _-]+/g, "_").trim() || "tuval";
+    a.href = url;
+    a.download = `${safeName}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
   graphBtn?.addEventListener("click", () => {
@@ -844,6 +1926,25 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     const edge = selectedEdgeId ? data.edges.find((ed) => ed.id === selectedEdgeId) : null;
     if (edge) void promptEditEdgeLabel(edge);
   });
+  edgeArrowsBtn?.addEventListener("click", () => {
+    const edge = selectedEdgeId ? data.edges.find((ed) => ed.id === selectedEdgeId) : null;
+    if (!edge) return;
+    pushUndo();
+    const cur = edgeArrowModeOf(edge);
+    if (cur === "single") {
+      edge.fromEnd = "arrow";
+      edge.toEnd = "arrow";
+    } else if (cur === "both") {
+      edge.fromEnd = "none";
+      edge.toEnd = "none";
+    } else {
+      delete edge.fromEnd;
+      delete edge.toEnd;
+    }
+    const entry = edgeDomMap.get(edge.id);
+    if (entry) applyEdgeAppearance(entry.visPath, edge, true);
+    notify();
+  });
 
   titleInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); titleInput.blur(); }
@@ -857,12 +1958,24 @@ export function createCanvasEditor({ root, callbacks = {} }) {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "d") {
+      if (duplicateSelection()) e.preventDefault();
+      return;
+    }
     if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
       if (undo()) e.preventDefault();
       return;
     }
     if (mod && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) {
       if (redo()) e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (expandedNodeId) {
+        expandedNodeId = null;
+        syncExpandedClasses();
+        e.preventDefault();
+      }
       return;
     }
     if (e.key === "Delete" || e.key === "Backspace") {
@@ -872,13 +1985,16 @@ export function createCanvasEditor({ root, callbacks = {} }) {
 
   return {
     setCanvas({ title, data: incoming }, { fit = true } = {}) {
+      resetTextUndoDebounce();
       data = cloneData(incoming && typeof incoming === "object" ? incoming : { nodes: [], edges: [] });
       if (!Array.isArray(data.nodes)) data.nodes = [];
       if (!Array.isArray(data.edges)) data.edges = [];
       undoStack = [];
       redoStack = [];
-      selectedNodeId = null;
+      selectedNodeIds.clear();
       selectedEdgeId = null;
+      editingTextNodeId = null;
+      expandedNodeId = null;
       if (titleInput) titleInput.value = title || "";
       renderAll();
       if (fit) requestAnimationFrame(fitView);
@@ -1002,6 +2118,7 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
   let panning = null;
   let moved = false;
   let alpha = 1;
+  let sleeping = false;
   let showOrphans = true;
   let labelMode = "auto"; // auto | off | on
   let searchQuery = "";
@@ -1472,10 +2589,28 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
     ctx.globalAlpha = 1;
   }
 
-  function loop() {
+  function wake() {
     if (modalEl.hidden) return;
-    stepPhysics();
+    sleeping = false;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(loop);
+    }
+  }
+
+  function loop() {
+    rafId = null;
+    if (modalEl.hidden) {
+      sleeping = true;
+      return;
+    }
+    if (alpha >= 0.005 || dragged || panning) {
+      stepPhysics();
+    }
     draw();
+    if (alpha < 0.005 && !dragged && !panning) {
+      sleeping = true;
+      return;
+    }
     rafId = requestAnimationFrame(loop);
   }
 
@@ -1489,6 +2624,7 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
     } else {
       panning = { sx: e.clientX, sy: e.clientY, px: panX, py: panY };
     }
+    wake();
   });
 
   canvas?.addEventListener("pointermove", (e) => {
@@ -1498,16 +2634,24 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
       dragged.y = pt.y;
       moved = true;
       alpha = Math.max(alpha, 0.18);
+      wake();
       return;
     }
     if (panning) {
       panX = panning.px + (e.clientX - panning.sx);
       panY = panning.py + (e.clientY - panning.sy);
       moved = true;
+      wake();
       return;
     }
-    hovered = hitNode(pt.x, pt.y);
-    canvas.style.cursor = hovered ? "pointer" : "grab";
+    const nextHover = hitNode(pt.x, pt.y);
+    if (nextHover !== hovered) {
+      hovered = nextHover;
+      canvas.style.cursor = hovered ? "pointer" : "grab";
+      wake();
+    } else {
+      canvas.style.cursor = hovered ? "pointer" : "grab";
+    }
   });
 
   window.addEventListener("pointerup", () => {
@@ -1515,9 +2659,12 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
       const path = dragged.path;
       close();
       onOpenNote?.(path);
+      return;
     }
+    const wasActive = !!dragged || !!panning;
     dragged = null;
     panning = null;
+    if (wasActive && !modalEl.hidden) wake();
   });
 
   canvas?.addEventListener("wheel", (e) => {
@@ -1531,27 +2678,37 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
     panX = mx - (mx - panX) * ratio;
     panY = my - (my - panY) * ratio;
     zoom = next;
+    wake();
   }, { passive: false });
 
   function close() {
     modalEl.hidden = true;
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    sleeping = true;
+    dragged = null;
+    panning = null;
+    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
   }
 
   closeBtn?.addEventListener("click", close);
-  resetBtn?.addEventListener("click", fitGraph);
+  resetBtn?.addEventListener("click", () => {
+    fitGraph();
+    wake();
+  });
   orphansBtn?.addEventListener("click", () => {
     showOrphans = !showOrphans;
     applyFilters({ reseed: false });
     fitGraph();
+    wake();
   });
   labelsBtn?.addEventListener("click", () => {
     const order = ["auto", "off", "on"];
     labelMode = order[(order.indexOf(labelMode) + 1) % order.length];
     syncControlButtons();
+    wake();
   });
   searchInput?.addEventListener("input", () => {
     searchQuery = searchInput.value || "";
+    wake();
   });
   searchInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -1563,6 +2720,7 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
         panX = -first.x * zoom;
         panY = -first.y * zoom;
         hovered = first;
+        wake();
       }
     }
   });
@@ -1574,6 +2732,8 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
     modalEl.hidden = false;
     hovered = null;
     dragged = null;
+    panning = null;
+    sleeping = false;
     searchQuery = "";
     if (searchInput) searchInput.value = "";
     resize();
@@ -1595,15 +2755,18 @@ export function createGraphModal({ modalEl, fetchGraph, onOpenNote }) {
         };
       });
       applyFilters({ reseed: true });
-      if (rafId) cancelAnimationFrame(rafId);
-      loop();
+      if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      wake();
     } catch (_) {
       if (statsEl) statsEl.textContent = "Bağlantı haritası yüklenemedi.";
     }
   }
 
   window.addEventListener("resize", () => {
-    if (!modalEl.hidden) resize();
+    if (!modalEl.hidden) {
+      resize();
+      wake();
+    }
   });
 
   return { open, close, isOpen: () => !modalEl.hidden };

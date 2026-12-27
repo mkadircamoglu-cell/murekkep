@@ -7,31 +7,8 @@
   <meta name="theme-color" id="theme-color" content="#ffffff">
   <title>Mürekkep · Yerel Markdown Notları</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=IBM+Plex+Mono:wght@400;500&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script>
-    (function () {
-      try {
-        var r = document.documentElement;
-        var t = localStorage.getItem("murekkep-theme");
-        if (t) r.dataset.theme = t;
-        var w = parseInt(localStorage.getItem("murekkep-sidebar-width") || "", 10);
-        if (w >= 220 && w <= 440) r.style.setProperty("--sidebar-w", w + "px");
-        var bgRaw = localStorage.getItem("murekkep-bg-v1");
-        if (bgRaw) {
-          var bg = JSON.parse(bgRaw);
-          if (bg && (bg.kind === "file" || (bg.kind === "url" && bg.url))) {
-            var src = bg.kind === "file" ? ("/api/prefs/bg?v=" + (bg.version || 1)) : bg.url;
-            r.classList.add("has-custom-bg");
-            r.style.setProperty("--custom-bg-image", 'url("' + String(src).replace(/"/g, '\\"') + '")');
-            if (typeof bg.opacity === "number") r.style.setProperty("--bg-veil", (100 - bg.opacity) + "%");
-            if (typeof bg.blur === "number") r.style.setProperty("--bg-blur", bg.blur + "px");
-          }
-        }
-      } catch (_) {}
-    })();
-  </script>
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <script src="/theme-boot.js"></script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -96,6 +73,13 @@
       <symbol id="icon-arrow-up-down" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></symbol>
       <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
       <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></symbol>
+      <symbol id="icon-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+      <symbol id="icon-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="icon-columns" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/></symbol>
+      <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="icon-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7l10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+      <symbol id="icon-cards" viewBox="0 0 24 24"><rect x="3.5" y="7" width="14" height="12.5" rx="2.5"/><path d="M7.5 7V5.5A2.5 2.5 0 0 1 10 3h8a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 16h-.5"/><path d="M7.5 11.5h6"/><path d="M7.5 15h3.5"/></symbol>
     </defs>
   </svg>
 
@@ -157,6 +141,18 @@
         <div id="journal-archive-box" class="journal-archive-box" hidden></div>
       </nav>
 
+      <div class="sidebar-quick-tools" id="sidebar-quick-tools" aria-label="Çalışma alanı araçları">
+        <button type="button" class="icon-btn quick-tool-btn" id="todos-open-btn" aria-label="Açık Görevler" title="Açık Görevler">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-check-circle"/></svg>
+        </button>
+        <button type="button" class="icon-btn quick-tool-btn" id="activity-open-btn" aria-label="Aktivite ve Seri" title="Aktivite &amp; Seri">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-activity"/></svg>
+        </button>
+        <button type="button" class="icon-btn quick-tool-btn" id="audit-open-btn" aria-label="Kasa Denetimi" title="Kasa Denetimi">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-shield"/></svg>
+        </button>
+      </div>
+
       <div class="sidebar-foot">
         <button type="button" class="vault-switcher-btn" id="vault-switcher-btn" title="Kasaları yönet ve değiştir (Obsidian kasası ekle)">
           <span class="save-dot dot-saved" aria-hidden="true"></span>
@@ -165,6 +161,9 @@
             <small class="mono" id="vault-count">—</small>
           </span>
           <svg class="vault-switcher-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+        </button>
+        <button type="button" class="icon-btn features-btn" id="features-btn" aria-label="Özellikler ve modüller" title="Özellikler ve modüller (Ctrl+,)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-sliders"/></svg>
         </button>
         <button type="button" class="icon-btn trash-btn" id="trash-btn" aria-label="Çöp kutusu" title="Çöp kutusu">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-trash"/></svg>
@@ -216,6 +215,16 @@
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-upload"/></svg>
           <span class="topbar-btn-label">Ekle</span>
         </button>
+        <button type="button" class="icon-btn topbar-extra-btn" id="warmup-toggle-btn" aria-label="Kartlar FSRS-6 ısınma" title="Kartlar FSRS-6 ısınma" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-cards"/></svg>
+          <span class="warmup-badge mono" id="warmup-badge" hidden>0</span>
+        </button>
+        <button type="button" class="icon-btn topbar-extra-btn" id="split-toggle-btn" aria-label="Yan Yana Referans Aç" title="Yan Yana Referans Aç" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-columns"/></svg>
+        </button>
+        <button type="button" class="icon-btn topbar-extra-btn" id="history-open-btn" aria-label="Sürüm Geçmişi" title="Sürüm Geçmişi">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-history"/></svg>
+        </button>
         <button type="button" class="icon-btn" id="pets-btn" aria-label="Piksel dostlar" title="Piksel dostlar" aria-expanded="false">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-paw"/></svg>
         </button>
@@ -250,6 +259,9 @@
                 <span>Bugüne dön</span>
               </button>
             </div>
+
+            <div id="fsrs-warmup-slot"></div>
+            <div id="worksheet-bar-slot"></div>
 
             <header class="page-head">
               <p class="eyebrow mono" id="meta-path-eyebrow">SAYFA</p>
@@ -344,6 +356,8 @@
               <ul class="toc-list" id="toc-list"></ul>
             </div>
           </aside>
+
+          <aside id="split-pane-host" class="split-pane-host" hidden aria-label="Yan yana referans notu"></aside>
         </div>
 
         <svg class="note-ink-svg" id="note-ink-svg" aria-hidden="true"></svg>
@@ -516,6 +530,7 @@
         <svg id="draw-svg" class="ex-svg">
           <g id="draw-world">
             <g id="draw-elements"></g>
+            <g id="draw-active" class="ex-active-layer"></g>
             <g id="draw-overlay"></g>
           </g>
         </svg>
@@ -660,6 +675,7 @@
           <button type="button" class="ex-pill-btn" id="draw-undo-btn" title="Geri al (Ctrl+Z)">↶</button>
           <button type="button" class="ex-pill-btn" id="draw-redo-btn" title="Yinele (Ctrl+Shift+Z)">↷</button>
         </div>
+        <button type="button" class="ex-pill-btn ex-props-toggle" id="draw-props-toggle" aria-expanded="false" aria-controls="draw-props">Stil</button>
       </div>
 
       <!-- Sağ Alt: Kısayol İpucu -->

@@ -10,302 +10,25 @@ import { createCanvasEditor, createGraphModal } from "./canvas.js";
 import {
   parseFrontmatter, parseBlocks, serializeBlocks, foldTr, foldWikiTr, countWordsInMarkdown,
   analyzeRichSafety, noteBasename, rewriteWikiTargets, stripInline, stripDatabaseRowsFromMarkdown,
+  parseYouTubeId,
 } from "./markdown.js";
-
-// ---------------------------------------------------------------- API
-
-class ApiError extends Error {
-  constructor(message, { status = 0, code = "", body = null } = {}) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.body = body;
-  }
-}
-
-const CLIENT_ID = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-
-async function requestJson(url, options = {}) {
-  let res;
-  let data = null;
-  const { timeoutMs = 8000, ...fetchOpts } = options;
-  const headers = { ...(fetchOpts.headers || {}), "X-Client-Id": CLIENT_ID };
-  const ctrl = typeof AbortController === "function" && timeoutMs > 0 && !fetchOpts.signal
-    ? new AbortController()
-    : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    try {
-      res = await fetch(url, {
-        cache: "no-store",
-        ...fetchOpts,
-        headers,
-        ...(ctrl ? { signal: ctrl.signal } : {}),
-      });
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        throw new ApiError("İstek zaman aşımına uğradı, tekrar deneniyor.", { code: "timeout" });
-      }
-      throw new ApiError("Sunucuya ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.", { code: "network" });
-    }
-    try {
-      data = await res.json();
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        throw new ApiError("İstek zaman aşımına uğradı, tekrar deneniyor.", { code: "timeout" });
-      }
-      /* gövde boş olabilir */
-    }
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (!res.ok || data?.ok === false) {
-    const err = new ApiError(data?.error || `İstek başarısız (${res.status})`, {
-      status: res.status, code: data?.code || "", body: data,
-    });
-    if (data?.video) err.video = data.video;
-    if (data?.fallback) err.fallback = true;
-    throw err;
-  }
-  return data;
-}
-
-const api = {
-  health: () => requestJson("/api/health"),
-  tree: () => requestJson("/api/tree"),
-  note: (path) => requestJson(`/api/note?path=${encodeURIComponent(path)}`, { timeoutMs: 3000 }),
-  create: (payload) => requestJson("/api/note", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }),
-  save: (path, content, { keepalive = false } = {}) => requestJson("/api/note", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, content }),
-    keepalive,
-    timeoutMs: 2500,
-  }),
-  remove: (path) => requestJson(`/api/note?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
-  rename: (path, title) => requestJson("/api/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, title }),
-  }),
-  createFolder: (path) => requestJson("/api/folder", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
-  }),
-  deleteFolder: (path) => requestJson(`/api/folder?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
-  renameFolder: (path, name) => requestJson("/api/folder/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, name }),
-  }),
-  moveNote: (path, folder) => requestJson("/api/move", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, folder }),
-  }),
-  trashList: () => requestJson("/api/trash"),
-  trashRestore: (name) => requestJson("/api/trash/restore", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  }),
-  trashPurge: (name) => requestJson(
-    name ? `/api/trash?name=${encodeURIComponent(name)}` : "/api/trash?all=1",
-    { method: "DELETE" },
-  ),
-  search: (q) => requestJson(`/api/search?q=${encodeURIComponent(q || "")}`),
-  backlinks: (path) => requestJson(`/api/backlinks?path=${encodeURIComponent(path)}`),
-  getPrefs: () => requestJson("/api/prefs"),
-  savePrefs: (patch) => requestJson("/api/prefs", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  }),
-  async uploadBg(file) {
-    let res;
-    try {
-      res = await fetch(`/api/prefs/bg?name=${encodeURIComponent(file.name || "bg.png")}`, {
-        method: "POST",
-        body: file,
-        headers: {
-          "Content-Type": file.type && file.type.startsWith("image/") ? file.type : "application/octet-stream",
-          "X-Client-Id": CLIENT_ID,
-        },
-      });
-    } catch (_) {
-      throw new ApiError("Arka plan görseli sunucuya yüklenemedi.", { code: "network" });
-    }
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* yok */ }
-    if (!res.ok || data?.ok === false) {
-      throw new ApiError(data?.error || `Arka plan yüklenemedi (${res.status})`, { status: res.status });
-    }
-    return data;
-  },
-  clearBg: () => requestJson("/api/prefs/bg", { method: "DELETE" }),
-  index: (q) => requestJson(`/api/index?q=${encodeURIComponent(q || "")}`),
-  assets: () => requestJson("/api/assets"),
-  async upload(file) {
-    let res;
-    try {
-      res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
-        method: "POST",
-        body: file,
-        headers: { "Content-Type": "application/octet-stream" },
-      });
-    } catch (_) {
-      throw new ApiError("Dosya yüklenemedi. Bağlantınızı kontrol edin.", { code: "network" });
-    }
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* yok */ }
-    if (!res.ok || data?.ok === false) {
-      throw new ApiError(data?.error || `Dosya yüklenemedi (${res.status})`, { status: res.status, code: data?.code || "" });
-    }
-    return data.asset;
-  },
-  async youtube(url) {
-    let res;
-    try {
-      res = await fetch(`/api/youtube?url=${encodeURIComponent(url)}`);
-    } catch (_) {
-      return { fallback: true, video: null };
-    }
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* yok */ }
-    if (res.status === 502 && data?.fallback && data?.video) {
-      return { fallback: true, video: data.video };
-    }
-    if (!res.ok || data?.ok === false) {
-      const err = new ApiError(data?.error || "Video bilgisi alınamadı.", { status: res.status, code: data?.code || "" });
-      if (data?.video) err.video = data.video;
-      throw err;
-    }
-    return { fallback: false, video: data.video };
-  },
-  async linkPreview(url) {
-    const data = await requestJson(`/api/link-preview?url=${encodeURIComponent(url)}`);
-    return { fallback: !!data.fallback, preview: data.preview };
-  },
-  async updateAsset(name, content, contentType = "image/svg+xml") {
-    let res;
-    try {
-      res = await fetch(`/api/assets/${encodeURIComponent(name)}`, {
-        method: "PUT",
-        body: content,
-        headers: { "Content-Type": contentType, "X-Client-Id": CLIENT_ID },
-      });
-    } catch (_) {
-      throw new ApiError("Çizim güncellenemedi.", { code: "network" });
-    }
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* yok */ }
-    if (!res.ok || data?.ok === false) {
-      throw new ApiError(data?.error || `Çizim güncellenemedi (${res.status})`, { status: res.status });
-    }
-    return data.asset;
-  },
-  listAudio: () => requestJson("/api/audio"),
-  async saveAudio({ blob, fileName, folder = "", mimeType = "audio/webm" }) {
-    let res;
-    const qs = new URLSearchParams({ name: fileName });
-    if (folder) qs.set("folder", folder);
-    try {
-      res = await fetch(`/api/audio?${qs.toString()}`, {
-        method: "POST",
-        body: blob,
-        headers: {
-          "Content-Type": mimeType || "application/octet-stream",
-          "X-Client-Id": CLIENT_ID,
-        },
-      });
-    } catch (_) {
-      throw new ApiError("Ses kaydı kaydedilemedi. Bağlantınızı kontrol edin.", { code: "network" });
-    }
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* yok */ }
-    if (!res.ok || data?.ok === false) {
-      throw new ApiError(data?.error || `Ses kaydı kaydedilemedi (${res.status})`, { status: res.status, code: data?.code || "" });
-    }
-    return data;
-  },
-  canvas: (path) => requestJson(`/api/canvas?path=${encodeURIComponent(path)}`),
-  createCanvas: (payload) => requestJson("/api/canvas", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {}),
-  }),
-  saveCanvas: (path, data, { keepalive = false } = {}) => requestJson("/api/canvas", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, data }),
-    keepalive,
-    timeoutMs: 3000,
-  }),
-  removeCanvas: (path) => requestJson(`/api/canvas?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
-  renameCanvas: (path, title) => requestJson("/api/canvas/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, title }),
-  }),
-  graph: () => requestJson("/api/graph"),
-  journal: () => requestJson("/api/journal"),
-  journalToday: (payload) => requestJson("/api/journal/today", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {}),
-  }),
-  journalTomorrow: (date) => requestJson(date ? `/api/journal/tomorrow?date=${encodeURIComponent(date)}` : "/api/journal/tomorrow"),
-  journalTomorrowAdd: (payload) => requestJson("/api/journal/tomorrow", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {}),
-  }),
-  journalTomorrowUpdate: (payload) => requestJson("/api/journal/tomorrow", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {}),
-  }),
-  journalTomorrowDelete: (index, date) => requestJson(
-    `/api/journal/tomorrow?index=${encodeURIComponent(String(index))}${date ? `&date=${encodeURIComponent(date)}` : ""}`,
-    { method: "DELETE" },
-  ),
-  ink: (path) => requestJson(`/api/ink?path=${encodeURIComponent(path)}`),
-  saveInk: (path, { refWidth, strokes }, { keepalive = false } = {}) => requestJson("/api/ink", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, refWidth, strokes }),
-    keepalive,
-    timeoutMs: 3000,
-  }),
-  vaults: () => requestJson("/api/vaults"),
-  createVault: ({ name, parentDir }) => requestJson("/api/vaults", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "create", name, parentDir }),
-  }),
-  openVault: ({ name, path }) => requestJson("/api/vaults", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "open", name, path }),
-  }),
-  switchVault: (id) => requestJson("/api/vaults/switch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id }),
-  }),
-  renameVault: (id, name) => requestJson("/api/vaults/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, name }),
-  }),
-  removeVault: (id) => requestJson(`/api/vaults?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
-  browseDir: (dir = "") => requestJson(`/api/vaults/browse?dir=${encodeURIComponent(dir)}`),
-};
+import { ApiError, CLIENT_ID, canUseKeepalive, withBaseMtime, isConflictError, api } from "./modules/api.js";
+import { createToastManager } from "./modules/toast.js";
+import { observeDialogFocus, wireTablistArrows, enhanceSidebarResizer } from "./modules/a11y.js";
+import {
+  createKokoroPlayer, createFlashcardSenderModal, createFsrsWarmupDrawer,
+  enhanceAudioCard, attachDictationShortcuts, createWorksheetBar,
+  createDictationDiffModal, extractMinutesFromHeading,
+} from "./modules/study-lab.js";
+import { createMiniYouTubePlayer, parseYouTubeTime } from "./modules/youtube-player.js";
+import {
+  createActivityModal, createTodosDrawer, createAuditModal,
+  createHistoryModal, createSplitPane, createWikiHoverPreview,
+} from "./modules/workspace-panels.js";
+import {
+  FEATURES_STORAGE_KEY, DEFAULT_FEATURES, normalizeFeatures,
+  applyFeatureDatasetToRoot, createFeaturesModal,
+} from "./modules/features.js";
 
 // ---------------------------------------------------------------- DOM yardımcıları
 
@@ -397,17 +120,28 @@ const state = {
   journalArchiveOpen: false,
   suppressHash: false,
   switching: false,
-  assetsCache: null,
   pendingFileAfterId: null,
-  lastFocusedBeforeModal: null,
   pendingRename: null,
   creating: false,
   draggingItem: null, // { type: 'note'|'folder', path, parent }
   trashCount: 0,
+  features: normalizeFeatures(loadJsonStorage(FEATURES_STORAGE_KEY, null), DEFAULT_FEATURES),
 };
+applyFeatureDatasetToRoot(state.features);
+
+function isFeatureEnabled(id) {
+  return state.features[id] !== false;
+}
 
 let saveTimer = null;
 let saveChain = null;
+let saveRetryAttempt = 0;
+let nextSaveRetryAt = 0;
+const SAVE_RETRY_DELAYS = [500, 1500, 4000];
+let saveConflictActive = false;
+let saveConflictModalOpen = false;
+let saveConflictPath = null;
+let confirmDismissValue = false;
 
 const els = {
   app: $(".app"),
@@ -579,6 +313,19 @@ const els = {
   vaultBrowserPath: $("#vault-browser-path"),
   vaultBrowserPick: $("#vault-browser-pick"),
   vaultBrowserList: $("#vault-browser-list"),
+  pageLayout: $(".page-layout"),
+  todosOpenBtn: $("#todos-open-btn"),
+  activityOpenBtn: $("#activity-open-btn"),
+  auditOpenBtn: $("#audit-open-btn"),
+  warmupToggleBtn: $("#warmup-toggle-btn"),
+  warmupBadge: $("#warmup-badge"),
+  splitToggleBtn: $("#split-toggle-btn"),
+  historyOpenBtn: $("#history-open-btn"),
+  fsrsWarmupSlot: $("#fsrs-warmup-slot"),
+  worksheetBarSlot: $("#worksheet-bar-slot"),
+  splitPaneHost: $("#split-pane-host"),
+  sidebarQuickTools: $("#sidebar-quick-tools"),
+  featuresBtn: $("#features-btn"),
 };
 
 const THEMES = [
@@ -655,7 +402,7 @@ let prefsPendingPatch = {};
 function pushPrefsPatch(patch) {
   if (applyingRemotePrefs || !patch) return;
   for (const [k, v] of Object.entries(patch)) {
-    if ((k === "bg" || k === "pets") && v && typeof v === "object") {
+    if ((k === "bg" || k === "pets" || k === "features") && v && typeof v === "object") {
       prefsPendingPatch[k] = { ...(prefsPendingPatch[k] || {}), ...v };
     } else {
       prefsPendingPatch[k] = v;
@@ -909,6 +656,32 @@ els.lightbox?.addEventListener("click", (e) => {
 });
 
 // Odak modu (kenar çubuğunu gizleme) + kenar çubuğu genişlik ayarı
+const SIDEBAR_MIN_W = 220;
+const SIDEBAR_MAX_W = 440;
+let sidebarResizerCtl = null;
+
+function clampSidebarWidth(w) {
+  return Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.round(w)));
+}
+function getSidebarWidth() {
+  const raw = Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w"), 10);
+  if (Number.isFinite(raw)) return clampSidebarWidth(raw);
+  const rectW = els.sidebar?.getBoundingClientRect().width;
+  if (Number.isFinite(rectW) && rectW > 0) return clampSidebarWidth(rectW);
+  return 280;
+}
+function applySidebarWidth(w) {
+  const clamped = clampSidebarWidth(w);
+  document.documentElement.style.setProperty("--sidebar-w", `${clamped}px`);
+  sidebarResizerCtl?.sync(clamped);
+  return clamped;
+}
+function commitSidebarWidth(w) {
+  const clamped = clampSidebarWidth(w);
+  try { localStorage.setItem("murekkep-sidebar-width", String(clamped)); } catch (_) { /* yoksay */ }
+  pushPrefsPatch({ sidebarWidth: clamped });
+}
+
 function setFocusMode(on, { sync = true } = {}) {
   els.app?.classList.toggle("is-focus-mode", !!on);
   els.focusToggle?.setAttribute("aria-pressed", on ? "true" : "false");
@@ -918,13 +691,21 @@ function setFocusMode(on, { sync = true } = {}) {
 try {
   if (localStorage.getItem("murekkep-focus") === "1") setFocusMode(true, { sync: false });
   const savedW = Number.parseInt(localStorage.getItem("murekkep-sidebar-width") || "", 10);
-  if (Number.isFinite(savedW) && savedW >= 220 && savedW <= 440) {
-    document.documentElement.style.setProperty("--sidebar-w", `${savedW}px`);
+  if (Number.isFinite(savedW) && savedW >= SIDEBAR_MIN_W && savedW <= SIDEBAR_MAX_W) {
+    applySidebarWidth(savedW);
   }
 } catch (_) { /* yoksay */ }
 
 els.focusToggle?.addEventListener("click", () => {
   setFocusMode(!els.app?.classList.contains("is-focus-mode"));
+});
+
+sidebarResizerCtl = enhanceSidebarResizer(els.resizer, {
+  getWidth: getSidebarWidth,
+  setWidth: applySidebarWidth,
+  commitWidth: commitSidebarWidth,
+  min: SIDEBAR_MIN_W,
+  max: SIDEBAR_MAX_W,
 });
 
 els.resizer?.addEventListener("pointerdown", (e) => {
@@ -934,16 +715,14 @@ els.resizer?.addEventListener("pointerdown", (e) => {
   document.body.style.userSelect = "none";
   document.body.style.cursor = "col-resize";
   const onMove = (ev) => {
-    const w = Math.max(220, Math.min(440, Math.round(ev.clientX)));
-    document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+    applySidebarWidth(ev.clientX);
   };
   const onUp = (ev) => {
     els.resizer.classList.remove("is-dragging");
     document.body.style.userSelect = "";
     document.body.style.cursor = "";
-    const w = Math.max(220, Math.min(440, Math.round(ev.clientX)));
-    try { localStorage.setItem("murekkep-sidebar-width", String(w)); } catch (_) { /* yoksay */ }
-    pushPrefsPatch({ sidebarWidth: w });
+    const w = applySidebarWidth(ev.clientX);
+    commitSidebarWidth(w);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
   };
@@ -956,7 +735,6 @@ let promptResolve = null;
 function showPrompt({ title = "Giriş", message = "", placeholder = "", defaultValue = "", confirmLabel = "Tamam" } = {}) {
   return new Promise((resolve) => {
     promptResolve = resolve;
-    state.lastFocusedBeforeModal = document.activeElement;
     els.promptTitle.textContent = title;
     els.promptMessage.textContent = message;
     els.promptMessage.hidden = !message;
@@ -976,7 +754,6 @@ function closePrompt(value) {
   const r = promptResolve;
   promptResolve = null;
   if (r) r(value);
-  state.lastFocusedBeforeModal?.focus?.();
 }
 els.promptForm?.addEventListener("submit", (e) => {
   e.preventDefault();
@@ -985,17 +762,16 @@ els.promptForm?.addEventListener("submit", (e) => {
 els.promptCancel?.addEventListener("click", () => closePrompt(null));
 els.promptModal?.addEventListener("click", (e) => { if (e.target === els.promptModal) closePrompt(null); });
 
-// ---------------------------------------------------------------- Bildirimler (devre dışı)
+// ---------------------------------------------------------------- Bildirimler (yalnızca error / warn / action)
 
-function toast() {
-  // Sol alttaki uyarı baloncuğu kullanıcı tercihiyle kapalı.
-}
+const toastManager = createToastManager(els.toastWrap, { icon, makeEl });
+const toast = (message, kind = "info") => toastManager.show(message, kind);
 
 let confirmResolve = null;
-function showConfirm({ title, message, confirmLabel = "Tamam", cancelLabel = "Vazgeç", danger = false }) {
+function showConfirm({ title, message, confirmLabel = "Tamam", cancelLabel = "Vazgeç", danger = false, dismissValue = false }) {
   return new Promise((resolve) => {
     confirmResolve = resolve;
-    state.lastFocusedBeforeModal = document.activeElement;
+    confirmDismissValue = dismissValue;
     els.modalTitle.textContent = title;
     els.modalMessage.textContent = message;
     els.modalConfirm.textContent = confirmLabel;
@@ -1007,22 +783,34 @@ function showConfirm({ title, message, confirmLabel = "Tamam", cancelLabel = "Va
 }
 function closeConfirm(result) {
   els.modal.hidden = true;
+  confirmDismissValue = false;
   if (confirmResolve) confirmResolve(result);
   confirmResolve = null;
-  state.lastFocusedBeforeModal?.focus?.();
 }
 els.modalConfirm.addEventListener("click", () => closeConfirm(true));
 els.modalCancel.addEventListener("click", () => closeConfirm(false));
-els.modal.addEventListener("click", (e) => { if (e.target === els.modal) closeConfirm(false); });
-// Odak tuzağı: Tab/Shift+Tab modal düğmeleri arasında döner.
-els.modal.addEventListener("keydown", (e) => {
-  if (e.key !== "Tab") return;
-  const focusables = [els.modalCancel, els.modalConfirm].filter((n) => n && !n.disabled && els.modal.contains(n));
-  if (!focusables.length) return;
-  const first = focusables[0];
-  const lastBtn = focusables[focusables.length - 1];
-  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); lastBtn.focus(); }
-  else if (!e.shiftKey && document.activeElement === lastBtn) { e.preventDefault(); first.focus(); }
+els.modal.addEventListener("click", (e) => { if (e.target === els.modal) closeConfirm(confirmDismissValue); });
+
+// Tüm modal dialog pencereleri için merkezi Focus Trap (non-modal araç panelleri hariç: #audio-panel, #theme-panel, #pets-panel)
+for (const [modalEl, opts] of [
+  [els.modal, { initialFocus: els.modalCancel }],
+  [els.promptModal, { initialFocus: els.promptInput }],
+  [els.cmdModal, { initialFocus: els.cmdInput }],
+  [els.trashModal, { initialFocus: els.trashClose }],
+  [els.journalModal, {}],
+  [els.graphModal, {}],
+  [els.notePickerModal, { initialFocus: els.notePickerSearch }],
+  [els.vaultModal, { initialFocus: els.vaultCreateName }],
+  [els.dbDetailModal, {}],
+  [els.lightbox, { initialFocus: els.lightboxClose }],
+  [els.drawModal, {}],
+]) {
+  if (modalEl) observeDialogFocus(modalEl, opts);
+}
+
+// Tüm [role="tablist"] sekmeleri için ok tuşu / Home / End gezintisi
+document.querySelectorAll('[role="tablist"]').forEach((tablistEl) => {
+  wireTablistArrows(tablistEl);
 });
 
 function setSidebarOpen(open) {
@@ -1056,21 +844,104 @@ function scheduleUiMetrics() {
   uiMetricsTimer = setTimeout(() => {
     updateWordCount();
     rebuildToc();
+    syncWorksheetBar();
   }, 120);
 }
 
-function scheduleSave({ immediate = false } = {}) {
+function resetSaveConflict() {
+  saveConflictActive = false;
+  saveConflictPath = null;
+  saveRetryAttempt = 0;
+  nextSaveRetryAt = 0;
+}
+
+async function handleSaveConflict(targetPath) {
+  if (!targetPath || saveConflictModalOpen) return;
+  if (!state.current || state.current.path !== targetPath) return;
+  saveConflictModalOpen = true;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  setSaveStatus("error", "Çakışma!");
+  try {
+    const choice = await showConfirm({
+      title: "Dosya diskte değişmiş",
+      message: "Bu not başka bir yerde (ör. Obsidian veya başka bir sekmede) güncellendi. Diskteki sürümü yükleyebilir ya da kendi yazdığınız sürümü üzerine yazabilirsiniz.",
+      confirmLabel: "Diskteki (Obsidian) Hali Yükle",
+      cancelLabel: "Benim Yazdığımı Üzerine Yaz",
+      danger: false,
+      dismissValue: null,
+    });
+    if (!state.current || state.current.path !== targetPath) return;
+    if (choice === true) {
+      const data = await api.note(targetPath);
+      if (!state.current || state.current.path !== targetPath || !data?.note) return;
+      const note = data.note;
+      const { frontmatter, body } = parseFrontmatter(note.content || "");
+      state.current.frontmatter = frontmatter;
+      state.current.mtime = note.mtime ?? state.current.mtime;
+      state.current.title = note.title ?? state.current.title;
+      state.savedContent = note.content || "";
+      state.dirty = false;
+      resetSaveConflict();
+      els.titleInput.value = note.title || "";
+      if (state.mode === "source") els.source.value = note.content || "";
+      else editor.setBlocks(parseBlocks(body));
+      state.lastRenderedContent = currentContent();
+      updateMeta();
+      rebuildToc();
+      syncWorksheetBar();
+      setSaveStatus("saved", "Diskteki sürüm yüklendi");
+      toast("Diskteki güncel sürüm yüklendi.", "action");
+    } else if (choice === false) {
+      saveConflictActive = false;
+      saveConflictPath = null;
+      await flushSave({ force: true });
+      toast("Sizin sürümünüz diske kaydedildi.", "action");
+    } else {
+      // Escape / dış tıklama: iki sürümü de koru, otomatik kaydı durdur.
+      saveConflictActive = true;
+      saveConflictPath = targetPath;
+      state.dirty = true;
+      setSaveStatus("error", "Çakışma!");
+      toast("Çakışma çözülmedi. Otomatik kayıt duraklatıldı; çözmek için “Çakışma!” durumuna tıklayın.", "warn");
+    }
+  } catch (err) {
+    saveConflictActive = true;
+    saveConflictPath = targetPath;
+    state.dirty = true;
+    setSaveStatus("error", "Çakışma!");
+    toast(`Çakışma çözülemedi: ${err.message}`, "error");
+  } finally {
+    saveConflictModalOpen = false;
+  }
+}
+
+els.saveStatus?.addEventListener("click", () => {
+  if (saveConflictActive && state.current && state.current.path === saveConflictPath) {
+    void handleSaveConflict(state.current.path);
+  }
+});
+
+function scheduleSave({ immediate = false, retryDelay = null } = {}) {
   if (!state.current) return;
   state.dirty = true;
+  if (saveConflictActive && state.current.path === saveConflictPath) {
+    setSaveStatus("error", "Çakışma!");
+    return;
+  }
   if (!saveChain) setSaveStatus("dirty", "Kaydedilmemiş değişiklikler");
   clearTimeout(saveTimer);
-  const delay = immediate ? 40 : 250;
+  const delay = Number.isFinite(retryDelay) ? retryDelay : (immediate ? 40 : 350);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     flushSave().catch((err) => {
-      if (err?.code === "timeout") {
-        // Askıda kalan soket zaman aşımı: kullanıcıyı rahatsız etmeden hemen yeniden dene.
-        scheduleSave({ immediate: true });
+      if (isConflictError(err)) return;
+      if (err?.code === "timeout" || err?.code === "network") {
+        const backoff = SAVE_RETRY_DELAYS[Math.min(saveRetryAttempt, SAVE_RETRY_DELAYS.length - 1)];
+        saveRetryAttempt += 1;
+        nextSaveRetryAt = Date.now() + backoff;
+        setSaveStatus("error", "Yeniden deneniyor…");
+        scheduleSave({ retryDelay: backoff });
         return;
       }
       setSaveStatus("error", "Kayıt hatası");
@@ -1081,6 +952,7 @@ function scheduleSave({ immediate = false } = {}) {
 
 function saveKeepalive() {
   if (!state.current || !state.dirty) return;
+  if (saveConflictActive && state.current.path === saveConflictPath) return;
   clearTimeout(saveTimer);
   saveTimer = null;
   const snapshot = currentContent();
@@ -1090,8 +962,8 @@ function saveKeepalive() {
     return;
   }
   const targetPath = state.current.path;
-  const payload = JSON.stringify({ path: targetPath, content: snapshot });
-  const canKeepalive = payload.length < 60000;
+  const payload = JSON.stringify(withBaseMtime({ path: targetPath, content: snapshot }, state.current.mtime));
+  const useKeepalive = canUseKeepalive(payload);
   state.savedContent = snapshot;
   state.dirty = false;
   setSaveStatus("saving", "Kaydediliyor…");
@@ -1099,11 +971,22 @@ function saveKeepalive() {
     method: "PUT",
     headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID },
     body: payload,
-    keepalive: canKeepalive,
-  }).then((res) => {
+    keepalive: useKeepalive,
+  }).then(async (res) => {
     if (!state.current || state.current.path !== targetPath) return;
     if (res.ok) {
+      try {
+        const data = await res.json();
+        if (data?.note?.mtime != null && state.current?.path === targetPath) {
+          state.current.mtime = data.note.mtime;
+        }
+      } catch (_) { /* gövde boş olabilir */ }
       if (!state.dirty) setSaveStatus("saved", "Kaydedildi");
+    } else if (res.status === 409) {
+      state.dirty = true;
+      saveConflictActive = true;
+      saveConflictPath = targetPath;
+      setSaveStatus("error", "Çakışma!");
     } else {
       state.dirty = true;
       setSaveStatus("error", "Kayıt hatası");
@@ -1115,11 +998,18 @@ function saveKeepalive() {
   });
 }
 
-async function flushSave({ keepalive = false } = {}) {
+async function flushSave({ keepalive = false, force = false } = {}) {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (!state.current) return;
-  if (!state.dirty) {
+  if (saveConflictActive && state.current.path === saveConflictPath && !force) {
+    setSaveStatus("error", "Çakışma!");
+    throw new ApiError("Dosya diskte değişmiş; çakışma çözülene kadar otomatik kayıt durduruldu.", {
+      status: 409,
+      code: "mtime_conflict",
+    });
+  }
+  if (!state.dirty && !force) {
     if (els.saveStatus.dataset.state !== "saved") setSaveStatus("saved", "Kaydedildi");
     return;
   }
@@ -1133,16 +1023,19 @@ async function flushSave({ keepalive = false } = {}) {
         if (!state.current) break;
         const targetPath = state.current.path;
         const snapshot = currentContent();
-        if (snapshot === state.savedContent) {
+        if (snapshot === state.savedContent && !force) {
           state.dirty = false;
           state.lastRenderedContent = snapshot;
           setSaveStatus("saved", "Kaydedildi");
           break;
         }
         setSaveStatus("saving", "Kaydediliyor…");
-        const useKeepalive = keepalive && snapshot.length < 58000;
-        const res = await api.save(targetPath, snapshot, { keepalive: useKeepalive });
+        const baseMtime = force ? null : (state.current.mtime ?? null);
+        const res = await api.save(targetPath, snapshot, { keepalive, baseMtime });
         if (!state.current || state.current.path !== targetPath) break;
+        force = false;
+        saveRetryAttempt = 0;
+        nextSaveRetryAt = 0;
         state.savedContent = snapshot;
         state.lastRenderedContent = snapshot;
         if (res.note) {
@@ -1163,6 +1056,16 @@ async function flushSave({ keepalive = false } = {}) {
         }
         // Yazım sürerken içerik değişti: son hali tekrar kaydet.
       }
+    } catch (err) {
+      if (isConflictError(err) && state.current) {
+        const conflictPath = state.current.path;
+        saveConflictActive = true;
+        saveConflictPath = conflictPath;
+        state.dirty = true;
+        setSaveStatus("error", "Çakışma!");
+        setTimeout(() => { void handleSaveConflict(conflictPath); }, 0);
+      }
+      throw err;
     } finally {
       settled = true;
       if (chain && saveChain === chain) saveChain = null;
@@ -1191,6 +1094,7 @@ const editor = createEditor({
       return showPrompt(opts);
     },
     onMessage: (msg, kind) => toast(msg, kind === "error" ? "error" : kind === "info" ? "info" : "success"),
+    onToast: (msg, kind) => toast(msg, kind),
     async getIndex(q) {
       return api.index(q);
     },
@@ -1201,7 +1105,7 @@ const editor = createEditor({
       return api.linkPreview(url);
     },
     async uploadFile(file) {
-      return api.upload(file);
+      return api.upload(file, { dedupe: true });
     },
     requestFilePicker(afterId) {
       state.pendingFileAfterId = afterId || null;
@@ -1225,8 +1129,31 @@ const editor = createEditor({
     getNotePath() {
       return state.current?.path || "";
     },
-    onWikiClick(title, heading) {
-      void handleWikiClick(title, heading);
+    onWikiClick(title, heading, opts) {
+      void handleWikiClick(title, heading, opts);
+    },
+    onSpeakText(text) {
+      if (text) void kokoroPlayer?.speak(text);
+    },
+    onSendFlashcard(payload) {
+      flashcardModal?.open({
+        ...(payload || {}),
+        notePath: state.current?.path || "",
+        noteTitle: state.current?.title || "",
+      });
+    },
+    onPlayYouTubeInline(info) {
+      miniYouTubePlayer?.open(info);
+    },
+    onOpenYouTubeTimestamp(href) {
+      if (!isFeatureEnabled("youtubeMini")) return false;
+      const videoId = parseYouTubeId(href);
+      const startSec = parseYouTubeTime(href);
+      if (!videoId || startSec <= 0 || !miniYouTubePlayer) return false;
+      return miniYouTubePlayer.open({ videoId, url: href, startSec });
+    },
+    isFeatureEnabled(id) {
+      return isFeatureEnabled(id);
     },
   },
 });
@@ -1280,6 +1207,12 @@ const audioRecorder = createAudioRecorder({
   async onListAudio() {
     return api.listAudio();
   },
+  async onDeleteAudio(audioPath) {
+    const res = await api.deleteAudio(audioPath);
+    void refreshTrashCount();
+    return res;
+  },
+  onConfirm: (opts) => showConfirm(opts),
   onInsertAudio(audio, afterBlockId) {
     if (!audio || !audio.name) return;
     const target = audio.embedTarget || audio.name;
@@ -1293,12 +1226,30 @@ const audioRecorder = createAudioRecorder({
     }
   },
   onToast: (msg, kind) => toast(msg, kind),
+  onEnhanceAudio: (card, player, ctx) => {
+    if (!isFeatureEnabled("studyLab")) return null;
+    return enhanceAudioCard(card, player, ctx);
+  },
 });
 
 const rowDetailModal = createRowDetailModal({
   modalEl: els.dbDetailModal,
-  onUploadFile: (file) => api.upload(file),
+  onUploadFile: (file, opts) => api.upload(file, { dedupe: true, ...(opts || {}) }),
   onOpenImage: (src, alt) => openLightbox(src, alt),
+  onAnnotateImage(imgName) {
+    if (!isFeatureEnabled("drawingAndInk")) {
+      toast("Çizim modülü kapalı (Özellikler: Ctrl+,).", "info");
+      return;
+    }
+    if (imgName && /^cizim-.*\.svg$/i.test(imgName)) {
+      void drawingModal?.openEdit({ assetName: imgName });
+      return;
+    }
+    if (imgName) {
+      toast("Bu görsel düzenlenebilir Mürekkep çizimi değil; yeni çizim tahtası açılıyor.", "info");
+    }
+    drawingModal?.openNew({ afterBlockId: editor.getActiveBlockId() });
+  },
   onToast: (msg, kind) => toast(msg, kind),
 });
 
@@ -1386,16 +1337,38 @@ async function insertOrCreateDatabase(kind = "trading") {
 let inkSaveTimer = null;
 let inkPendingPayload = null;
 let inkLoadSeq = 0;
+let inkMtime = null;
+let inkSaveInFlight = false;
+let inkSaveChain = null;
 
 function flushInkSave({ keepalive = false } = {}) {
   clearTimeout(inkSaveTimer);
   inkSaveTimer = null;
-  if (!inkPendingPayload) return Promise.resolve();
-  const { path, refWidth, strokes } = inkPendingPayload;
+  if (!inkPendingPayload) return inkSaveChain || Promise.resolve();
+  const payload = inkPendingPayload;
   inkPendingPayload = null;
-  return api.saveInk(path, { refWidth, strokes }, { keepalive }).catch((err) => {
-    toast(`Sayfa çizimi kaydedilemedi: ${err.message}`, "error");
-  });
+  const { path, refWidth, strokes } = payload;
+  const baseMtime = payload.baseMtime ?? inkMtime;
+  inkSaveInFlight = true;
+  const req = api.saveInk(path, { refWidth, strokes }, { keepalive, baseMtime })
+    .then((res) => {
+      if (state.current?.path === path && typeof res?.ink?.mtime === "number" && res.ink.mtime > 0) {
+        inkMtime = res.ink.mtime;
+      }
+    })
+    .catch((err) => {
+      if (isConflictError(err)) {
+        toast("Sayfa çizimi diskte değişmiş; çakışma oluştu.", "error");
+        return;
+      }
+      toast(`Sayfa çizimi kaydedilemedi: ${err.message}`, "error");
+    })
+    .finally(() => {
+      inkSaveInFlight = false;
+      if (inkSaveChain === req) inkSaveChain = null;
+    });
+  inkSaveChain = req;
+  return req;
 }
 
 const noteInk = createNoteInkOverlay({
@@ -1406,7 +1379,7 @@ const noteInk = createNoteInkOverlay({
   toggleBtn: els.inkToggleBtn,
   onChange({ refWidth, strokes }) {
     if (!state.current) return;
-    inkPendingPayload = { path: state.current.path, refWidth, strokes };
+    inkPendingPayload = { path: state.current.path, refWidth, strokes, baseMtime: inkMtime };
     clearTimeout(inkSaveTimer);
     inkSaveTimer = setTimeout(() => { void flushInkSave(); }, 320);
   },
@@ -1418,9 +1391,13 @@ async function loadNoteInk(notePath) {
   try {
     const res = await api.ink(notePath);
     if (seq !== inkLoadSeq || state.current?.path !== notePath) return;
+    inkMtime = typeof res?.ink?.mtime === "number" && res.ink.mtime > 0 ? res.ink.mtime : null;
     noteInk.setInk(res?.ink || { refWidth: 720, strokes: [] });
   } catch (_) {
-    if (seq === inkLoadSeq) noteInk.setInk({ refWidth: 720, strokes: [] });
+    if (seq === inkLoadSeq) {
+      inkMtime = null;
+      noteInk.setInk({ refWidth: 720, strokes: [] });
+    }
   }
 }
 
@@ -1521,8 +1498,400 @@ const canvasEditor = els.canvasSection ? createCanvasEditor({
         toast(`Harita yeniden adlandırılamadı: ${err.message}`, "error");
       }
     },
+    async onExportMarkdown(title, md) {
+      try {
+        const baseTitle = String(title || state.currentCanvas?.title || "Harita").trim() || "Harita";
+        const folder = state.currentCanvas?.path ? pathFolder(state.currentCanvas.path) : "";
+        const created = await api.create({
+          title: `${baseTitle} (Taslak)`,
+          folder,
+          content: md,
+        });
+        await refreshTree();
+        if (created?.note?.path) {
+          await openNote(created.note.path);
+          toast("Harita taslak nota aktarıldı.", "action");
+        }
+      } catch (err) {
+        toast(`Harita taslak nota aktarılamadı: ${err.message}`, "error");
+      }
+    },
   },
 }) : null;
+
+// ---------------------------------------------------------------- Faz 4B: Çalışma Laboratuvarı, Mini YouTube & Çalışma Alanı Panelleri
+
+const kokoroPlayer = createKokoroPlayer({ api, toast });
+
+const fsrsWarmupDrawer = createFsrsWarmupDrawer({
+  api,
+  toast,
+  kokoro: kokoroPlayer,
+});
+if (els.fsrsWarmupSlot) {
+  const drawerNode = fsrsWarmupDrawer.mount(els.fsrsWarmupSlot);
+  if (drawerNode && typeof MutationObserver === "function") {
+    const syncWarmupBtn = () => {
+      const open = fsrsWarmupDrawer.isOpen();
+      els.warmupToggleBtn?.setAttribute("aria-pressed", open ? "true" : "false");
+      els.warmupToggleBtn?.classList.toggle("is-active", open);
+    };
+    new MutationObserver(syncWarmupBtn).observe(drawerNode, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+  }
+}
+
+const flashcardModal = createFlashcardSenderModal({
+  api,
+  toast,
+  onSent() {
+    void refreshWarmupBadge();
+  },
+});
+
+const dictationDiffModal = createDictationDiffModal();
+
+const worksheetBar = createWorksheetBar({
+  containerEl: els.worksheetBarSlot || null,
+  onToggleAllDetails(open) {
+    editor.toggleAllDetails(open);
+    worksheetBar.setDetailsExpanded(open);
+  },
+  onOpenDictationDiff() {
+    dictationDiffModal.open();
+  },
+  onOpenWarmup() {
+    fsrsWarmupDrawer.toggle();
+  },
+});
+if (els.worksheetBarSlot) els.worksheetBarSlot.hidden = true;
+if (worksheetBar?.el) worksheetBar.el.hidden = true;
+
+function syncWorksheetBar() {
+  if (!worksheetBar?.el || !els.worksheetBarSlot) return;
+  if (!isFeatureEnabled("studyLab") || !state.current || state.currentCanvas || state.mode !== "rich") {
+    els.worksheetBarSlot.hidden = true;
+    worksheetBar.el.hidden = true;
+    return;
+  }
+  const info = editor.getWorksheetInfo();
+  const hasTimedHeading = (info.headings || []).some((h) => extractMinutesFromHeading(h.text) !== null);
+  const show = info.detailsCount > 0 || hasTimedHeading;
+  els.worksheetBarSlot.hidden = !show;
+  worksheetBar.el.hidden = !show;
+  if (show) {
+    worksheetBar.scanHeadings(els.blocks);
+    worksheetBar.setDetailsExpanded(info.allDetailsOpen);
+  }
+}
+
+async function refreshWarmupBadge() {
+  if (!isFeatureEnabled("flashcardBridge")) {
+    if (els.warmupBadge) els.warmupBadge.hidden = true;
+    worksheetBar?.setWarmupCount(-1);
+    return null;
+  }
+  try {
+    const summary = await fsrsWarmupDrawer.refreshBadge();
+    if (!summary || typeof summary !== "object") {
+      if (els.warmupBadge) els.warmupBadge.hidden = true;
+      worksheetBar?.setWarmupCount(-1);
+      return null;
+    }
+    const rawCount = summary.remaining_today != null
+      ? Number(summary.remaining_today)
+      : (Number(summary.due_reviews || 0) + Number(summary.new_allowed_today || 0));
+    const count = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+    if (els.warmupBadge) {
+      if (count > 0) {
+        els.warmupBadge.textContent = count > 99 ? "99+" : String(count);
+        els.warmupBadge.hidden = false;
+      } else {
+        els.warmupBadge.hidden = true;
+      }
+    }
+    worksheetBar?.setWarmupCount(count);
+    return summary;
+  } catch (_) {
+    if (els.warmupBadge) els.warmupBadge.hidden = true;
+    return null;
+  }
+}
+
+attachDictationShortcuts({
+  getActiveAudio: () => editor.getActiveAudioEl() || document.querySelector("audio"),
+  isEnabled: () => isFeatureEnabled("studyLab"),
+});
+
+const miniYouTubePlayer = createMiniYouTubePlayer({
+  onInsertTimestamp(mdText) {
+    if (state.mode === "source" && els.source) {
+      const start = els.source.selectionStart ?? els.source.value.length;
+      const end = els.source.selectionEnd ?? start;
+      els.source.setRangeText(mdText, start, end, "end");
+      state.dirty = true;
+      scheduleSave();
+    } else if (state.current) {
+      editor.insertTextAtCaret(mdText);
+    }
+  },
+  toast,
+});
+
+const activityModal = createActivityModal({ api, toast });
+
+const todosDrawer = createTodosDrawer({
+  api,
+  toast,
+  onOpenNote(p) {
+    void openNote(p);
+  },
+});
+
+const auditModal = createAuditModal({
+  api,
+  toast,
+  onOpenNote(p) {
+    void openNote(p);
+  },
+});
+
+const historyModal = createHistoryModal({
+  api,
+  toast,
+  onRestored(note, res) {
+    const n = note?.note || note || res?.note || null;
+    if (n && n.content != null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      state.dirty = false;
+      resetSaveConflict();
+      applyRemoteNote(n, { fromPoll: true });
+      setSaveStatus("saved", "Sürüm geri yüklendi");
+    }
+  },
+});
+
+const splitPane = createSplitPane({
+  api,
+  onOpenPrimary(p) {
+    void openNote(p);
+  },
+});
+
+function syncSplitPaneUi() {
+  const open = Boolean(splitPane?.isOpen());
+  if (els.splitPaneHost) els.splitPaneHost.hidden = !open;
+  els.pageLayout?.classList.toggle("has-split-pane", open);
+  if (els.splitToggleBtn) {
+    els.splitToggleBtn.setAttribute("aria-pressed", open ? "true" : "false");
+    els.splitToggleBtn.classList.toggle("is-active", open);
+  }
+}
+
+async function openSplit(notePath) {
+  if (!notePath || !splitPane) return null;
+  if (els.splitPaneHost) els.splitPaneHost.hidden = false;
+  const res = await splitPane.open(notePath);
+  syncSplitPaneUi();
+  return res;
+}
+
+function closeSplit() {
+  splitPane?.close();
+  syncSplitPaneUi();
+}
+
+if (els.splitPaneHost) {
+  els.splitPaneHost.appendChild(splitPane.el);
+  if (typeof MutationObserver === "function") {
+    new MutationObserver(() => syncSplitPaneUi()).observe(splitPane.el, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+  }
+}
+
+const wikiHoverPreview = createWikiHoverPreview({
+  api,
+  containerEl: els.blocks,
+  isEnabled: () => isFeatureEnabled("splitAndHover"),
+});
+void wikiHoverPreview;
+
+const EDITOR_AFFECTING_FEATURES = [
+  "mathAndCodeHighlight", "studyLab", "tradingPack",
+  "flashcardBridge", "youtubeMini", "drawingAndInk",
+];
+
+function syncSidebarQuickContainers() {
+  if (els.sidebarQuickbar) {
+    const btns = [els.journalTodayBtn, els.journalSettingsBtn, els.sidebarDrawBtn, els.newCanvasBtn].filter(Boolean);
+    els.sidebarQuickbar.hidden = btns.length > 0 && btns.every((b) => b.hidden);
+  }
+  if (els.sidebarQuickTools) {
+    const btns = [els.todosOpenBtn, els.activityOpenBtn, els.auditOpenBtn].filter(Boolean);
+    els.sidebarQuickTools.hidden = btns.length > 0 && btns.every((b) => b.hidden);
+  }
+}
+
+function applyFeaturesUi({ prevFeatures = null } = {}) {
+  applyFeatureDatasetToRoot(state.features);
+
+  const fcOn = isFeatureEnabled("flashcardBridge");
+  if (els.warmupToggleBtn) els.warmupToggleBtn.hidden = !fcOn;
+  if (els.fsrsWarmupSlot) els.fsrsWarmupSlot.hidden = !fcOn;
+  if (!fcOn) {
+    fsrsWarmupDrawer?.close();
+    kokoroPlayer?.close();
+    flashcardModal?.close();
+    if (els.warmupBadge) els.warmupBadge.hidden = true;
+    worksheetBar?.setWarmupCount(-1);
+  } else if (prevFeatures && !prevFeatures.flashcardBridge) {
+    void refreshWarmupBadge();
+  }
+
+  const labOn = isFeatureEnabled("studyLab");
+  if (!labOn) {
+    dictationDiffModal?.close();
+  }
+  syncWorksheetBar();
+
+  const todosOn = isFeatureEnabled("todosCenter");
+  if (els.todosOpenBtn) els.todosOpenBtn.hidden = !todosOn;
+  if (!todosOn) todosDrawer?.close();
+
+  const actOn = isFeatureEnabled("activityHeatmap");
+  if (els.activityOpenBtn) els.activityOpenBtn.hidden = !actOn;
+  if (!actOn) activityModal?.close();
+
+  const auditOn = isFeatureEnabled("vaultAudit");
+  if (els.auditOpenBtn) els.auditOpenBtn.hidden = !auditOn;
+  if (!auditOn) auditModal?.close();
+
+  const histOn = isFeatureEnabled("versionHistory");
+  if (els.historyOpenBtn) els.historyOpenBtn.hidden = !histOn;
+  if (!histOn) historyModal?.close();
+
+  const splitOn = isFeatureEnabled("splitAndHover");
+  if (els.splitToggleBtn) els.splitToggleBtn.hidden = !splitOn;
+  if (!splitOn) {
+    closeSplit();
+    wikiHoverPreview?.hide();
+  }
+
+  const canvasOn = isFeatureEnabled("canvasAndGraph");
+  if (els.graphOpenBtn) els.graphOpenBtn.hidden = !canvasOn;
+  if (els.newCanvasBtn) els.newCanvasBtn.hidden = !canvasOn;
+  if (!canvasOn) graphModal?.close();
+
+  const drawOn = isFeatureEnabled("drawingAndInk");
+  if (els.drawBtn) els.drawBtn.hidden = !drawOn;
+  if (els.sidebarDrawBtn) els.sidebarDrawBtn.hidden = !drawOn;
+  if (els.inkToggleBtn) els.inkToggleBtn.hidden = !drawOn;
+  if (els.noteInkSvg) els.noteInkSvg.hidden = !drawOn;
+  if (!drawOn) {
+    noteInk?.setActive(false);
+    drawingModal?.close();
+  }
+
+  const audioOn = isFeatureEnabled("audioRecorder");
+  if (els.audioBtn) els.audioBtn.hidden = !audioOn;
+  if (!audioOn && audioRecorder?.isOpen() && !audioRecorder.isActive()) {
+    audioRecorder.close();
+  }
+
+  if (!isFeatureEnabled("youtubeMini")) {
+    miniYouTubePlayer?.close();
+  }
+
+  const petsOn = isFeatureEnabled("pets");
+  if (els.petsBtn) els.petsBtn.hidden = !petsOn;
+  if (!petsOn) togglePetsPanel(false);
+
+  const journalOn = isFeatureEnabled("journal");
+  if (els.journalTodayBtn) els.journalTodayBtn.hidden = !journalOn || !state.journal.enabled;
+  if (els.journalSettingsBtn) els.journalSettingsBtn.hidden = !journalOn;
+  if (!journalOn) closeJournalModal();
+
+  syncSidebarQuickContainers();
+
+  if (prevFeatures && state.current && !state.currentCanvas && state.mode === "rich") {
+    const editorChanged = EDITOR_AFFECTING_FEATURES.some((k) => Boolean(prevFeatures[k]) !== Boolean(state.features[k]));
+    if (editorChanged) {
+      editor.refreshForFeatures();
+    }
+  }
+}
+
+function setFeatures(patchOrNext, { sync = true, skipJournalSync = false } = {}) {
+  const prev = { ...state.features };
+  const next = normalizeFeatures(
+    { ...prev, ...(patchOrNext && typeof patchOrNext === "object" ? patchOrNext : {}) },
+    DEFAULT_FEATURES
+  );
+  state.features = next;
+  saveJsonStorage(FEATURES_STORAGE_KEY, next);
+
+  const petsChanged = prev.pets !== next.pets;
+  const journalChanged = prev.journal !== next.journal;
+
+  if (petsChanged && typeof pets !== "undefined") {
+    const curPets = pets.getConfig();
+    if (curPets.enabled !== next.pets) {
+      pets.applyConfig({ ...curPets, enabled: next.pets });
+      renderPetsPanel();
+      if (sync) pushPrefsPatch({ pets: pets.getConfig() });
+    }
+  }
+
+  if (!skipJournalSync && (journalChanged || state.journal.enabled !== next.journal)) {
+    state.journal.enabled = next.journal;
+    if (sync) pushPrefsPatch({ journal: { ...state.journal } });
+    syncJournalUi();
+    void refreshJournalSidebar();
+    renderJournalTomorrowCard();
+    renderTree();
+  }
+
+  applyFeaturesUi({ prevFeatures: prev });
+  if (sync) pushPrefsPatch({ features: next });
+  if (featuresModal?.isOpen()) featuresModal.refresh();
+}
+
+const featuresModal = createFeaturesModal({
+  getFeatures: () => state.features,
+  onChange(patch) {
+    setFeatures(patch, { sync: true });
+  },
+  icon,
+  toast,
+});
+
+els.activityOpenBtn?.addEventListener("click", () => { void activityModal.open(); });
+els.todosOpenBtn?.addEventListener("click", () => { void todosDrawer.open(); });
+els.auditOpenBtn?.addEventListener("click", () => { void auditModal.open(); });
+els.historyOpenBtn?.addEventListener("click", () => {
+  if (!state.current || state.currentCanvas) {
+    toast("Sürüm geçmişi için önce bir not açın.", "warn");
+    return;
+  }
+  void historyModal.open(state.current.path, {
+    currentContent: currentContent(),
+    title: state.current.title,
+  });
+});
+els.warmupToggleBtn?.addEventListener("click", () => {
+  fsrsWarmupDrawer.toggle();
+  els.warmupToggleBtn.setAttribute("aria-pressed", fsrsWarmupDrawer.isOpen() ? "true" : "false");
+  els.warmupToggleBtn.classList.toggle("is-active", fsrsWarmupDrawer.isOpen());
+});
+els.splitToggleBtn?.addEventListener("click", () => {
+  if (splitPane.isOpen()) closeSplit();
+  else openNotePicker((p) => { void openSplit(p); });
+});
 
 function scheduleCanvasSave({ immediate = false } = {}) {
   if (!state.currentCanvas) return;
@@ -1542,25 +1911,35 @@ async function flushCanvasSave({ keepalive = false } = {}) {
   canvasSaveTimer = null;
   if (!state.currentCanvas || !state.canvasDirty) return;
   const targetPath = state.currentCanvas.path;
+  const baseMtime = state.currentCanvas.mtime ?? null;
   const payload = canvasEditor ? canvasEditor.getData() : state.currentCanvas.data;
   state.canvasDirty = false;
   setSaveStatus("saving", "Kaydediliyor…");
   const run = async () => {
     try {
-      const res = await api.saveCanvas(targetPath, payload, { keepalive });
+      const res = await api.saveCanvas(targetPath, payload, { keepalive, baseMtime });
       if (state.currentCanvas && state.currentCanvas.path === targetPath && res?.canvas) {
-        state.currentCanvas.mtime = res.canvas.mtime;
+        state.currentCanvas.mtime = res.canvas.mtime ?? state.currentCanvas.mtime;
       }
       if (!state.canvasDirty) setSaveStatus("saved", "Kaydedildi");
     } catch (err) {
       state.canvasDirty = true;
-      setSaveStatus("error", "Kayıt hatası");
-      toast(`Harita kaydedilemedi: ${err.message}`, "error");
+      if (isConflictError(err)) {
+        setSaveStatus("error", "Çakışma!");
+        toast("Harita diskte değişmiş; yeniden yükleyip tekrar deneyin.", "error");
+      } else {
+        setSaveStatus("error", "Kayıt hatası");
+        toast(`Harita kaydedilemedi: ${err.message}`, "error");
+      }
       throw err;
     }
   };
-  canvasSaveChain = (canvasSaveChain || Promise.resolve()).then(run, run);
-  return canvasSaveChain;
+  const next = (canvasSaveChain || Promise.resolve()).then(run, run);
+  canvasSaveChain = next;
+  next.finally(() => {
+    if (canvasSaveChain === next) canvasSaveChain = null;
+  });
+  return next;
 }
 
 // ---------------------------------------------------------------- Ağaç + Sıralama + Sürükle-Bırak + Sabitleme
@@ -1826,6 +2205,8 @@ async function confirmDeleteFolder(folderPath, folderName) {
       state.current = null;
       state.dirty = false;
       state.savedContent = "";
+      resetSaveConflict();
+      inkMtime = null;
       editor.setBlocks([]);
       if (els.safetyNote) els.safetyNote.hidden = true;
       els.titleInput.value = "";
@@ -1931,16 +2312,18 @@ function buildTreeInto(parent, nodes, query, parentPath = "", depth = 0) {
       const visibleKids = tmp.children.length;
       if (query && visibleKids === 0 && !foldTr(node.name).includes(query)) continue;
       const isOpen = query ? true : state.expanded.has(node.path);
-      const row = makeEl("div", "tree-row tree-folder");
+      const row = makeEl("div", `tree-row tree-folder${isOpen ? " is-open" : ""}`);
       row.dataset.folder = node.path;
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
       row.setAttribute("aria-expanded", isOpen ? "true" : "false");
       const chev = makeEl("span", "tree-chevron");
-      chev.appendChild(icon(isOpen ? "chevron-down" : "chevron-right", 14));
+      const chevIcon = icon(isOpen ? "chevron-down" : "chevron-right", 14);
+      chev.appendChild(chevIcon);
       row.appendChild(chev);
       const fic = makeEl("span", "tree-icon");
-      fic.appendChild(icon(isOpen ? "folder-open" : "folder", 16));
+      const folderIcon = icon(isOpen ? "folder-open" : "folder", 16);
+      fic.appendChild(folderIcon);
       row.appendChild(fic);
       row.appendChild(makeEl("span", "tree-label", node.name));
 
@@ -1979,9 +2362,18 @@ function buildTreeInto(parent, nodes, query, parentPath = "", depth = 0) {
       row.appendChild(actions);
 
       const toggleFolder = () => {
-        if (state.expanded.has(node.path)) state.expanded.delete(node.path);
-        else state.expanded.add(node.path);
-        renderTree();
+        const nextOpen = !state.expanded.has(node.path);
+        if (nextOpen) state.expanded.add(node.path);
+        else state.expanded.delete(node.path);
+        if (query || foldTr(els.search.value)) {
+          renderTree();
+          return;
+        }
+        kidsWrap.hidden = !nextOpen;
+        row.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+        row.classList.toggle("is-open", nextOpen);
+        chevIcon.firstElementChild?.setAttribute("href", nextOpen ? "#icon-chevron-down" : "#icon-chevron-right");
+        folderIcon.firstElementChild?.setAttribute("href", nextOpen ? "#icon-folder-open" : "#icon-folder");
       };
       row.addEventListener("click", toggleFolder);
       row.addEventListener("keydown", (e) => {
@@ -2041,7 +2433,10 @@ function buildTreeInto(parent, nodes, query, parentPath = "", depth = 0) {
       actions.appendChild(del);
       row.appendChild(actions);
 
-      row.addEventListener("click", () => { void openNote(node.path); });
+      row.addEventListener("click", (e) => {
+        if (e.altKey) { e.preventDefault(); void openSplit(node.path); return; }
+        void openNote(node.path);
+      });
       row.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openNote(node.path); }
       });
@@ -2199,8 +2594,9 @@ function renderPinned(q) {
     actions.appendChild(unpin);
     actions.appendChild(del);
     row.appendChild(actions);
-    const openItem = () => {
+    const openItem = (e) => {
       if (isCanvas) void openCanvas(note.path);
+      else if (e?.altKey) { e.preventDefault(); void openSplit(note.path); }
       else void openNote(note.path);
     };
     row.addEventListener("click", openItem);
@@ -2446,11 +2842,13 @@ function parseHash() {
 
 function showEmptyState() {
   noteInk?.clearLocal();
+  inkMtime = null;
   if (els.canvasSection) els.canvasSection.hidden = true;
   if (els.pageScroll) els.pageScroll.hidden = false;
   els.editorSection.hidden = true;
   els.tocRail.hidden = true;
   els.emptyState.hidden = false;
+  syncWorksheetBar();
   updateChrome();
   const firstBtn = els.emptyNewBtn;
   firstBtn?.focus?.({ preventScroll: true });
@@ -2466,11 +2864,13 @@ function showEditor() {
 
 function showCanvasView() {
   noteInk?.clearLocal();
+  inkMtime = null;
   if (els.pageScroll) els.pageScroll.hidden = true;
   els.emptyState.hidden = true;
   els.editorSection.hidden = true;
   els.tocRail.hidden = true;
   if (els.canvasSection) els.canvasSection.hidden = false;
+  syncWorksheetBar();
   updateChrome();
 }
 
@@ -2480,6 +2880,7 @@ async function openCanvas(path) {
   if (state.currentCanvas && state.currentCanvas.path === path) { setHashForCanvas(path); return; }
   state.switching = true;
   try {
+    await flushInkSave();
     if (state.current && state.dirty) {
       await flushSave();
     }
@@ -2490,6 +2891,8 @@ async function openCanvas(path) {
     state.current = null;
     state.dirty = false;
     state.savedContent = "";
+    resetSaveConflict();
+    inkMtime = null;
     state.currentCanvas = res.canvas;
     state.canvasDirty = false;
     showCanvasView();
@@ -2616,6 +3019,8 @@ async function openNote(path, { focusTitle = false } = {}) {
     };
     state.savedContent = note.content || "";
     state.dirty = false;
+    resetSaveConflict();
+    inkMtime = null;
     const richUnsafe = !analyzeRichSafety(body);
     state.mode = richUnsafe ? "source" : "rich";
     syncViewToggle();
@@ -2637,6 +3042,7 @@ async function openNote(path, { focusTitle = false } = {}) {
     renderTree();
     updateMeta();
     rebuildToc();
+    syncWorksheetBar();
     syncJournalPagePanels();
     setSaveStatus("saved", "Kaydedildi");
     void loadBacklinks(note.path);
@@ -2672,7 +3078,7 @@ function findHeadingByName(heads, name) {
   });
 }
 
-async function handleWikiClick(title, heading) {
+async function handleWikiClick(title, heading, { altKey = false } = {}) {
   // [[#Başlık]] aynı notun içindeki başlığa gider.
   if (!title) {
     if (!heading) return;
@@ -2725,6 +3131,10 @@ async function handleWikiClick(title, heading) {
     }
     return;
   }
+  if (altKey && isFeatureEnabled("splitAndHover")) {
+    void openSplit(found.path);
+    return;
+  }
   await openNote(found.path);
   if (heading) {
     const heads = editor.getHeadings();
@@ -2770,6 +3180,8 @@ async function createNoteInner({ title = "Adsız not", folder } = {}) {
       state.current = { path: note.path, title: note.title, frontmatter, mtime: note.mtime };
       state.savedContent = note.content || "";
       state.dirty = false;
+      resetSaveConflict();
+      inkMtime = null;
       state.mode = "rich";
       syncViewToggle();
       if (els.safetyNote) els.safetyNote.hidden = true;
@@ -2782,6 +3194,7 @@ async function createNoteInner({ title = "Adsız not", folder } = {}) {
       renderTree();
       updateMeta();
       rebuildToc();
+      syncWorksheetBar();
       setSaveStatus("saved", "Kaydedildi");
       void loadBacklinks(note.path);
       inkLoadSeq += 1;
@@ -2817,6 +3230,8 @@ async function confirmDelete(path, title) {
       state.current = null;
       state.dirty = false;
       state.savedContent = "";
+      resetSaveConflict();
+      inkMtime = null;
       editor.setBlocks([]);
       if (els.safetyNote) els.safetyNote.hidden = true;
       els.titleInput.value = "";
@@ -2944,6 +3359,7 @@ async function switchToSource() {
   syncViewToggle();
   updateWordCount();
   rebuildToc();
+  syncWorksheetBar();
   els.source.focus();
 }
 
@@ -2969,6 +3385,7 @@ async function switchToRich() {
   }
   updateMeta();
   rebuildToc();
+  syncWorksheetBar();
   editor.focusFirst();
 }
 
@@ -3063,7 +3480,6 @@ function renderTrashList(items) {
 
 async function openTrashModal() {
   if (!els.trashModal) return;
-  state.lastFocusedBeforeModal = document.activeElement;
   els.trashModal.hidden = false;
   els.trashList.textContent = "";
   els.trashList.appendChild(makeEl("p", "trash-empty", "Yükleniyor…"));
@@ -3075,7 +3491,6 @@ async function openTrashModal() {
 function closeTrashModal() {
   if (!els.trashModal || els.trashModal.hidden) return;
   els.trashModal.hidden = true;
-  state.lastFocusedBeforeModal?.focus?.();
 }
 
 els.trashBtn?.addEventListener("click", () => { void openTrashModal(); });
@@ -3183,33 +3598,80 @@ let cmdItems = [];
 let cmdActive = 0;
 let cmdTimer = null;
 let cmdSeq = 0;
+let cmdAbortCtrl = null;
+
+if (els.cmdInput) {
+  els.cmdInput.setAttribute("role", "combobox");
+  els.cmdInput.setAttribute("aria-autocomplete", "list");
+  els.cmdInput.setAttribute("aria-controls", "cmd-results");
+  els.cmdInput.setAttribute("aria-expanded", "false");
+  els.cmdInput.removeAttribute("aria-activedescendant");
+}
 
 function getQuickCommands(q) {
   const all = [
+    { kind: "cmd", id: "open-features", label: "Özellikler ve Modüller (Aç / Kapat)", iconName: "sliders", hint: "Ctrl+,", keys: "ozellikler moduller ayarlar ac kapat profil sade minimal trading kartlar fsrs", run: () => { featuresModal.open(); } },
     { kind: "cmd", id: "new-note", label: "Yeni not oluştur", iconName: "plus", hint: "Eylem", keys: "yeni not olustur ekle", run: () => { void createNote({}); } },
     { kind: "cmd", id: "switch-vault", label: "Kasa / Proje değiştir (Obsidian kasası ekle)", iconName: "folder", hint: "Kasalar", keys: "kasa vault proje degistir yeni kasa obsidian klasor", run: () => { void openVaultModal(); } },
-    { kind: "cmd", id: "journal-today", label: "Bugünün günlüğünü aç", iconName: "calendar", hint: "Günlük", keys: "gunluk journal bugun tarih arsiv", run: () => { void openTodayJournal(); } },
-    { kind: "cmd", id: "journal-tomorrow-leave", label: "Yarına not veya görev bırak", iconName: "arrow-right", hint: "Günlük", keys: "gunluk yarin not gorev birak tomorrow todo", run: () => { void focusTomorrowComposer(); } },
-    { kind: "cmd", id: "journal-tomorrow-open", label: "Yarının günlüğünü aç", iconName: "calendar", hint: "Günlük", keys: "gunluk yarin ac tomorrow sayfa", run: () => { void openTomorrowJournal(); } },
-    { kind: "cmd", id: "journal-settings", label: "Günlük ayarları ve arşivi", iconName: "sliders", hint: "Günlük", keys: "gunluk ayar sablon arsiv", run: () => { void openJournalModal(); } },
-    { kind: "cmd", id: "new-canvas", label: "Yeni görsel harita (.canvas) oluştur", iconName: "map", hint: "Harita", keys: "gorsel harita canvas zihin haritasi tuval", run: () => { void createCanvasFlow(); } },
-    { kind: "cmd", id: "open-graph", label: "Not bağlantı haritasını aç", iconName: "network", hint: "Harita", keys: "baglanti haritasi graph ag wikilink", run: () => { void graphModal?.open(); } },
-    { kind: "cmd", id: "add-drawing", label: "Çizim tahtasını aç (Excalidraw)", iconName: "pen-tool", hint: "/çizim", keys: "cizim excalidraw eskiz kalem tahta draw whiteboard", run: () => { drawingModal?.openNew({ afterBlockId: editor.getActiveBlockId() }); } },
-    { kind: "cmd", id: "record-audio", label: "Ses kaydı başlat / kayıtlı sesler", iconName: "mic", hint: "/ses", keys: "ses kayit mikrofon audio voice speaking record", run: () => { audioRecorder?.open({ afterBlockId: state.current ? editor.getActiveBlockId() : null, tab: "record" }); } },
-    { kind: "cmd", id: "add-trading", label: "Trading Journal şablonu ekle (Tablo + Galeri)", iconName: "database", hint: "/trading", keys: "trading trade journal forex rr pnl galeri sablon tablo", run: () => { void insertOrCreateDatabase("trading"); } },
-    { kind: "cmd", id: "add-database", label: "Veritabanı bloğu ekle (Tablo + Galeri)", iconName: "database", hint: "/veritabanı", keys: "veritabani database notion tablo galeri", run: () => { void insertOrCreateDatabase("empty"); } },
+    ...(isFeatureEnabled("journal") ? [
+      { kind: "cmd", id: "journal-today", label: "Bugünün günlüğünü aç", iconName: "calendar", hint: "Günlük", keys: "gunluk journal bugun tarih arsiv", run: () => { void openTodayJournal(); } },
+      { kind: "cmd", id: "journal-tomorrow-leave", label: "Yarına not veya görev bırak", iconName: "arrow-right", hint: "Günlük", keys: "gunluk yarin not gorev birak tomorrow todo", run: () => { void focusTomorrowComposer(); } },
+      { kind: "cmd", id: "journal-tomorrow-open", label: "Yarının günlüğünü aç", iconName: "calendar", hint: "Günlük", keys: "gunluk yarin ac tomorrow sayfa", run: () => { void openTomorrowJournal(); } },
+      { kind: "cmd", id: "journal-settings", label: "Günlük ayarları ve arşivi", iconName: "sliders", hint: "Günlük", keys: "gunluk ayar sablon arsiv", run: () => { void openJournalModal(); } },
+    ] : []),
+    ...(isFeatureEnabled("canvasAndGraph") ? [
+      { kind: "cmd", id: "new-canvas", label: "Yeni görsel harita (.canvas) oluştur", iconName: "map", hint: "Harita", keys: "gorsel harita canvas zihin haritasi tuval", run: () => { void createCanvasFlow(); } },
+      { kind: "cmd", id: "open-graph", label: "Not bağlantı haritasını aç", iconName: "network", hint: "Harita", keys: "baglanti haritasi graph ag wikilink", run: () => { void graphModal?.open(); } },
+    ] : []),
+    ...(isFeatureEnabled("activityHeatmap") ? [
+      { kind: "cmd", id: "activity-heatmap", label: "Aktivite Isı Haritası & Yazma Serisi", iconName: "activity", hint: "İstatistik", keys: "aktivite isi haritasi heatmap seri streak yazma istatistik", run: () => { void activityModal.open(); } },
+    ] : []),
+    ...(isFeatureEnabled("todosCenter") ? [
+      { kind: "cmd", id: "all-todos", label: "Tüm Açık Görevler", iconName: "check-circle", hint: "Görevler", keys: "tum acik gorevler todo checklist yapilacaklar kasa", run: () => { void todosDrawer.open(); } },
+    ] : []),
+    ...(isFeatureEnabled("versionHistory") && state.current && !state.currentCanvas ? [{ kind: "cmd", id: "note-history", label: "Not Sürüm Geçmişi", iconName: "history", hint: "Diff", keys: "surum gecmisi history diff snapshot geri yukle", run: () => { void historyModal.open(state.current.path, { currentContent: currentContent(), title: state.current.title }); } }] : []),
+    ...(isFeatureEnabled("vaultAudit") ? [
+      { kind: "cmd", id: "vault-audit", label: "Kasa Sağlık & Tekilleştirme Denetimi", iconName: "shield", hint: "Denetim", keys: "kasa saglik denetim audit yetim kirik mukerrer sha256 tekillestirme", run: () => { void auditModal.open(); } },
+    ] : []),
+    ...(isFeatureEnabled("splitAndHover") ? [
+      { kind: "cmd", id: "split-pane-open", label: "Yan Yana Referans Not Aç", iconName: "columns", hint: "Alt+Tık", keys: "yan yana referans split pane karsilastir cift pencere", run: () => { openNotePicker((p) => { void openSplit(p); }); } },
+    ] : []),
+    ...(isFeatureEnabled("flashcardBridge") ? [
+      { kind: "cmd", id: "fsrs-warmup", label: "Kartlar: FSRS-6 Günlük Isınma", iconName: "cards", hint: "Blok 1A", keys: "kartlar fsrs isinma warmup tekrar flashcard blok 1a", run: () => { fsrsWarmupDrawer.open(); } },
+      { kind: "cmd", id: "fsrs-send", label: "Kartlar: Seçili Metinden Fiş Yap", iconName: "cards", hint: "Fiş", keys: "kartlar fis yap flashcard secili metin cloze gonder", run: () => { const sel = editor.getSelectedOrActiveText(); flashcardModal.open({ selectedText: sel.selectedText, fullLine: sel.fullLine, notePath: state.current?.path || "", noteTitle: state.current?.title || "" }); } },
+      { kind: "cmd", id: "kokoro-speak", label: "Kokoro-82M ile Seslendir", iconName: "mic", hint: "Alt+R", keys: "kokoro seslendir tts dinle oku telaffuz ses", run: () => { const sel = editor.getSelectedOrActiveText(); const txt = (sel.selectedText || sel.fullLine || "").trim(); if (txt) void kokoroPlayer.speak(txt); else toast("Seslendirilecek metin seçin veya bir bloğa odaklanın.", "warn"); } },
+    ] : []),
+    ...(isFeatureEnabled("studyLab") ? [
+      { kind: "cmd", id: "dictation-diff", label: "Dikte Kıyasla (Diff)", iconName: "code", hint: "Dikte", keys: "dikte kiyasla diff transkript hata karsilastir", run: () => { dictationDiffModal.open(); } },
+    ] : []),
+    ...(state.current && !state.currentCanvas ? [{ kind: "cmd", id: "toggle-all-details", label: "Tüm Açılır Bölümleri (<details>) Aç / Kapat", iconName: "chevron-down", hint: "Toggle", keys: "tum acilir bolumler details cevap anahtari ac kapat genislet daralt", run: () => { const next = !editor.getWorksheetInfo().allDetailsOpen; editor.toggleAllDetails(next); worksheetBar.setDetailsExpanded(next); syncWorksheetBar(); } }] : []),
+    { kind: "cmd", id: "print-pdf", label: "Sayfayı Yazdır / PDF Kaydet", iconName: "download", hint: "Yazdır", keys: "yazdir pdf kaydet print disa aktar", run: () => { window.print(); } },
+    ...(isFeatureEnabled("drawingAndInk") ? [
+      { kind: "cmd", id: "add-drawing", label: "Çizim tahtasını aç (Excalidraw)", iconName: "pen-tool", hint: "/çizim", keys: "cizim excalidraw eskiz kalem tahta draw whiteboard", run: () => { drawingModal?.openNew({ afterBlockId: editor.getActiveBlockId() }); } },
+    ] : []),
+    ...(isFeatureEnabled("audioRecorder") ? [
+      { kind: "cmd", id: "record-audio", label: "Ses kaydı başlat / kayıtlı sesler", iconName: "mic", hint: "/ses", keys: "ses kayit mikrofon audio voice speaking record", run: () => { audioRecorder?.open({ afterBlockId: state.current ? editor.getActiveBlockId() : null, tab: "record" }); } },
+    ] : []),
+    ...(isFeatureEnabled("database") && isFeatureEnabled("tradingPack") ? [
+      { kind: "cmd", id: "add-trading", label: "Trading Journal şablonu ekle (Tablo + Galeri)", iconName: "database", hint: "/trading", keys: "trading trade journal forex rr pnl galeri sablon tablo", run: () => { void insertOrCreateDatabase("trading"); } },
+    ] : []),
+    ...(isFeatureEnabled("database") ? [
+      { kind: "cmd", id: "add-database", label: "Veritabanı bloğu ekle (Tablo + Galeri)", iconName: "database", hint: "/veritabanı", keys: "veritabani database notion tablo galeri", run: () => { void insertOrCreateDatabase("empty"); } },
+    ] : []),
     { kind: "cmd", id: "toggle-wide", label: "Geniş sayfa modunu aç / kapat", iconName: "maximize", hint: "geniş", keys: "genis sayfa wide full width tam genislik", run: () => { applyWidePage(!isWidePageEnabled(), { persist: true }); } },
     ...(state.current ? [
       { kind: "cmd", id: "dup-note", label: "Bu notu çoğalt", iconName: "copy", hint: "kopyala", keys: "cogalt kopyala duplicate not", run: () => { void duplicateNoteFlow(state.current.path, state.current.title, { asTemplate: false }); } },
       { kind: "cmd", id: "dup-template", label: "Şablon olarak çoğalt (tablo satırlarını sıfırla)", iconName: "copy", hint: "şablon", keys: "sablon template cogalt bos ay", run: () => { void duplicateNoteFlow(state.current.path, state.current.title, { asTemplate: true }); } },
     ] : []),
-    ...(state.current ? [{ kind: "cmd", id: "toggle-note-ink", label: noteInk?.isActive() ? "Not üstü çizimi kapat" : "Doğrudan notun üstüne çiz", iconName: "edit", hint: "Sayfa", keys: "ustune ciz kalem fosforlu not ustu eskiz", run: () => { noteInk?.setActive(!noteInk.isActive()); } }] : []),
+    ...(isFeatureEnabled("drawingAndInk") && state.current ? [{ kind: "cmd", id: "toggle-note-ink", label: noteInk?.isActive() ? "Not üstü çizimi kapat" : "Doğrudan notun üstüne çiz", iconName: "edit", hint: "Sayfa", keys: "ustune ciz kalem fosforlu not ustu eskiz", run: () => { noteInk?.setActive(!noteInk.isActive()); } }] : []),
     { kind: "cmd", id: "new-folder", label: "Yeni klasör oluştur", iconName: "folder-plus", hint: "Eylem", keys: "yeni klasor dizin olustur", run: () => { void promptCreateFolder(); } },
     { kind: "cmd", id: "focus-mode", label: "Odak modunu aç / kapat", iconName: "panel-left", hint: "Ctrl+\\", keys: "odak focus kenar cubugu gizle", run: () => setFocusMode(!els.app?.classList.contains("is-focus-mode")) },
     { kind: "cmd", id: "toggle-view", label: state.mode === "rich" ? "Markdown kaynağına geç" : "Zengin görünüme geç", iconName: "code", hint: "Görünüm", keys: "markdown kaynak zengin gorunum", run: () => { if (state.mode === "rich") void switchToSource(); else void switchToRich(); } },
     { kind: "cmd", id: "open-trash", label: `Çöp kutusunu aç${state.trashCount ? ` (${state.trashCount})` : ""}`, iconName: "trash", hint: "Arşiv", keys: "cop kutusu trash silinen geri yukle", run: () => { void openTrashModal(); } },
-    { kind: "cmd", id: "toggle-pets", label: pets.getConfig().enabled ? "Piksel dostları kapat" : "Piksel dostları aç", iconName: "paw", hint: "Eğlence", keys: "piksel dost hayvan kedi kopek pet ac kapat", run: () => { pets.setEnabled(!pets.getConfig().enabled); renderPetsPanel(); } },
-    { kind: "cmd", id: "throw-ball", label: "Piksel dostlara top at", iconName: "sparkles", hint: "Eğlence", keys: "top at oyun piksel hayvan kedi kopek", run: () => { if (!pets.getConfig().enabled) { pets.setEnabled(true); renderPetsPanel(); } pets.throwBall(); } },
+    ...(isFeatureEnabled("pets") ? [
+      { kind: "cmd", id: "toggle-pets", label: pets.getConfig().enabled ? "Piksel dostları kapat" : "Piksel dostları aç", iconName: "paw", hint: "Eğlence", keys: "piksel dost hayvan kedi kopek pet ac kapat", run: () => { pets.setEnabled(!pets.getConfig().enabled); renderPetsPanel(); } },
+      { kind: "cmd", id: "throw-ball", label: "Piksel dostlara top at", iconName: "sparkles", hint: "Eğlence", keys: "top at oyun piksel hayvan kedi kopek", run: () => { if (!pets.getConfig().enabled) { pets.setEnabled(true); renderPetsPanel(); } pets.throwBall(); } },
+    ] : []),
     { kind: "cmd", id: "custom-bg", label: "Özel arka plan görseli seç", iconName: "image", hint: "Görünüm", keys: "ozel arka plan duvar kagidi wallpaper resim gorsel", run: () => { els.bgFileInput?.click(); } },
     ...(bgState.kind !== "none" ? [{ kind: "cmd", id: "clear-bg", label: "Özel arka planı kaldır", iconName: "x", hint: "Görünüm", keys: "arka plan kaldir sil sifirla wallpaper", run: () => { void clearCustomBg(); } }] : []),
     ...THEMES.map((t) => ({
@@ -3231,6 +3693,7 @@ function renderCommandResults() {
   if (!els.cmdResults) return;
   els.cmdResults.textContent = "";
   if (!cmdItems.length) {
+    els.cmdInput?.removeAttribute("aria-activedescendant");
     els.cmdResults.appendChild(makeEl("p", "cmd-empty", "Eşleşen not veya komut bulunamadı."));
     return;
   }
@@ -3243,6 +3706,7 @@ function renderCommandResults() {
     }
     const btn = makeEl("button", `cmd-item${idx === cmdActive ? " is-selected" : ""}`);
     btn.type = "button";
+    btn.id = `cmd-opt-${idx}`;
     btn.dataset.cmdIdx = String(idx);
     btn.setAttribute("role", "option");
     btn.setAttribute("aria-selected", idx === cmdActive ? "true" : "false");
@@ -3261,6 +3725,7 @@ function renderCommandResults() {
     btn.addEventListener("click", () => executeCommandItem(idx));
     els.cmdResults.appendChild(btn);
   });
+  els.cmdInput?.setAttribute("aria-activedescendant", `cmd-opt-${cmdActive}`);
 }
 
 function syncCmdSelection(scroll = true) {
@@ -3270,6 +3735,11 @@ function syncCmdSelection(scroll = true) {
     n.setAttribute("aria-selected", active ? "true" : "false");
     if (active && scroll) n.scrollIntoView({ block: "nearest" });
   });
+  if (cmdItems.length && cmdActive >= 0 && cmdActive < cmdItems.length) {
+    els.cmdInput?.setAttribute("aria-activedescendant", `cmd-opt-${cmdActive}`);
+  } else {
+    els.cmdInput?.removeAttribute("aria-activedescendant");
+  }
 }
 
 function executeCommandItem(idx) {
@@ -3282,11 +3752,16 @@ function executeCommandItem(idx) {
 
 async function queryCommandPalette(q) {
   const seq = ++cmdSeq;
+  if (cmdAbortCtrl) {
+    try { cmdAbortCtrl.abort(); } catch (_) { /* yoksay */ }
+  }
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  cmdAbortCtrl = ctrl;
   const cmds = getQuickCommands(q).map((c) => ({ ...c, group: "HIZLI EYLEMLER" }));
   let noteHits = [];
   try {
-    const data = await api.search(q);
-    if (seq !== cmdSeq) return;
+    const data = await api.search(q, ctrl ? { signal: ctrl.signal } : {});
+    if (seq !== cmdSeq || ctrl?.signal?.aborted) return;
     noteHits = (data.results || []).slice(0, 12).map((r) => ({
       kind: "note",
       group: q.trim() ? "NOTLAR VE İÇERİK" : "SON DÜZENLENEN NOTLAR",
@@ -3297,7 +3772,9 @@ async function queryCommandPalette(q) {
       iconName: "file-text",
     }));
   } catch (_) {
-    if (seq !== cmdSeq) return;
+    if (seq !== cmdSeq || ctrl?.signal?.aborted) return;
+  } finally {
+    if (cmdAbortCtrl === ctrl) cmdAbortCtrl = null;
   }
   cmdItems = [...noteHits, ...cmds];
   cmdActive = 0;
@@ -3306,8 +3783,9 @@ async function queryCommandPalette(q) {
 
 function openCommandPalette(initialQuery = "") {
   if (!els.cmdModal) return;
-  state.lastFocusedBeforeModal = document.activeElement;
   els.cmdModal.hidden = false;
+  els.cmdInput.setAttribute("aria-expanded", "true");
+  els.cmdInput.removeAttribute("aria-activedescendant");
   els.cmdInput.value = initialQuery;
   els.cmdInput.focus();
   els.cmdInput.select();
@@ -3317,9 +3795,14 @@ function openCommandPalette(initialQuery = "") {
 function closeCommandPalette() {
   if (!els.cmdModal || els.cmdModal.hidden) return;
   els.cmdModal.hidden = true;
+  els.cmdInput?.setAttribute("aria-expanded", "false");
+  els.cmdInput?.removeAttribute("aria-activedescendant");
   clearTimeout(cmdTimer);
   cmdSeq += 1;
-  state.lastFocusedBeforeModal?.focus?.();
+  if (cmdAbortCtrl) {
+    try { cmdAbortCtrl.abort(); } catch (_) { /* yoksay */ }
+    cmdAbortCtrl = null;
+  }
 }
 
 els.cmdModal?.addEventListener("click", (e) => { if (e.target === els.cmdModal) closeCommandPalette(); });
@@ -3377,8 +3860,12 @@ function syncJournalUi() {
     els.journalTodayBadge.textContent = shortDayFmt.format(today);
   }
   if (els.journalTodayBtn) {
-    els.journalTodayBtn.hidden = !state.journal.enabled;
+    els.journalTodayBtn.hidden = !isFeatureEnabled("journal") || !state.journal.enabled;
   }
+  if (els.journalSettingsBtn) {
+    els.journalSettingsBtn.hidden = !isFeatureEnabled("journal");
+  }
+  syncSidebarQuickContainers();
   if (els.journalTodayLabel) {
     els.journalTodayLabel.textContent = fullDayFmt.format(today);
   }
@@ -3735,10 +4222,18 @@ function renderJournalSidebar() {
 }
 
 async function refreshJournalSidebar() {
+  if (!isFeatureEnabled("journal")) {
+    state.journal.enabled = false;
+    syncJournalUi();
+    renderJournalSidebar();
+    syncJournalPagePanels();
+    return;
+  }
   try {
     const res = await api.journal();
     if (res?.config) {
       state.journal = { ...state.journal, ...res.config };
+      if (!isFeatureEnabled("journal")) state.journal.enabled = false;
       syncJournalUi();
     }
     state.journalTodayEntry = res?.todayEntry || null;
@@ -3819,6 +4314,7 @@ async function openJournalModal() {
     const res = await api.journal();
     if (res?.config) {
       state.journal = { ...state.journal, ...res.config };
+      if (!isFeatureEnabled("journal")) state.journal.enabled = false;
       syncJournalUi();
     }
     if (res?.tomorrow) state.journalTomorrow = res.tomorrow;
@@ -3898,9 +4394,11 @@ els.journalSettingsForm?.addEventListener("submit", async (e) => {
     template: els.journalTemplate?.value ?? "",
   };
   try {
-    const res = await api.savePrefs({ journal: next });
+    const nextFeatures = { ...state.features, journal: next.enabled };
+    const res = await api.savePrefs({ journal: next, features: nextFeatures });
     if (res?.prefs?.journal) state.journal = { ...state.journal, ...res.prefs.journal };
     else state.journal = next;
+    setFeatures({ journal: !!state.journal.enabled }, { sync: false, skipJournalSync: true });
     syncJournalUi();
     const listRes = await api.journal();
     if (listRes?.tomorrow) state.journalTomorrow = listRes.tomorrow;
@@ -3926,10 +4424,10 @@ let vaultDefaultParent = "";
 let vaultHomeDir = "";
 
 async function flushAllBeforeVaultSwitch() {
+  await flushInkSave();
   if (state.pendingRename) { try { await state.pendingRename; } catch (_) { /* yoksay */ } }
   if (state.current && state.dirty) { try { await flushSave(); } catch (_) { /* yoksay */ } }
   if (state.currentCanvas && state.canvasDirty) { try { await flushCanvasSave(); } catch (_) { /* yoksay */ } }
-  if (inkPendingPayload) { try { await flushInkSave(); } catch (_) { /* yoksay */ } }
 }
 
 async function reloadAfterVaultSwitch() {
@@ -3937,13 +4435,20 @@ async function reloadAfterVaultSwitch() {
   state.currentCanvas = null;
   state.dirty = false;
   state.canvasDirty = false;
+  resetSaveConflict();
+  inkMtime = null;
   state.savedContent = "";
   state.lastRenderedContent = "";
-  state.assetsCache = null;
   state.journalTomorrow = null;
   state.journalTomorrowEntry = null;
   noteInk?.clearLocal();
   audioRecorder?.onVaultAudioEvent();
+  closeSplit();
+  todosDrawer?.close();
+  auditModal?.close();
+  activityModal?.close();
+  historyModal?.close();
+  syncWorksheetBar();
   window.history.replaceState(null, "", "#/");
 
   // Yeni kasanın tercihlerini yükle (tema, arka plan vb. global olduğu için sabit kalır;
@@ -3959,6 +4464,7 @@ async function reloadAfterVaultSwitch() {
   await refreshJournalSidebar();
   await refreshTree({ keepExpanded: false });
   await loadHealth();
+  void refreshWarmupBadge();
 
   await openInitialItem();
 }
@@ -4198,9 +4704,9 @@ function applyServerPrefs(prefs) {
       state.orderMap = prefs.orderMap;
       saveOrderMap({ sync: false });
     }
-    if (Number.isFinite(prefs.sidebarWidth) && prefs.sidebarWidth >= 220 && prefs.sidebarWidth <= 440) {
-      document.documentElement.style.setProperty("--sidebar-w", `${prefs.sidebarWidth}px`);
-      try { localStorage.setItem("murekkep-sidebar-width", String(prefs.sidebarWidth)); } catch (_) { /* yoksay */ }
+    if (Number.isFinite(prefs.sidebarWidth) && prefs.sidebarWidth >= SIDEBAR_MIN_W && prefs.sidebarWidth <= SIDEBAR_MAX_W) {
+      const w = applySidebarWidth(prefs.sidebarWidth);
+      try { localStorage.setItem("murekkep-sidebar-width", String(w)); } catch (_) { /* yoksay */ }
     }
     if (typeof prefs.focusMode === "boolean") {
       setFocusMode(prefs.focusMode, { sync: false });
@@ -4227,6 +4733,11 @@ function applyServerPrefs(prefs) {
     if (prefs.journal && typeof prefs.journal === "object") {
       state.journal = { ...state.journal, ...prefs.journal };
       syncJournalUi();
+    }
+    if (prefs.features && typeof prefs.features === "object") {
+      setFeatures(prefs.features, { sync: false });
+    } else {
+      applyFeaturesUi();
     }
     renderTree();
   } finally {
@@ -4267,6 +4778,7 @@ async function loadAndSyncPrefs() {
       sidebarWidth: Number.isFinite(savedW) ? savedW : 280,
       focusMode: !!els.app?.classList.contains("is-focus-mode"),
       pets: pets.getConfig(),
+      features: state.features,
       bg: {
         kind: bgKind,
         url: bgKind === "url" ? bgState.url : "",
@@ -4283,9 +4795,13 @@ async function loadAndSyncPrefs() {
 let liveEvents = null;
 let liveNoteSeq = 0;
 
+const PROTECTED_EDIT_SELECTOR = ".md-table-input, .db-block input, .db-block textarea, .db-block select, .details-summary-input, .details-body-input, .callout-title-input";
+
 function applyRemoteNote(note, { fromPoll = false } = {}) {
   if (!note || !state.current || state.current.path !== note.path) return;
-  if (state.dirty || saveChain || saveTimer || state.switching) return;
+  if (state.dirty || saveChain || saveTimer || state.switching || saveConflictActive) return;
+  const active = document.activeElement;
+  if (active && active.matches?.(PROTECTED_EDIT_SELECTOR)) return;
   if (typeof note.content !== "string") return;
   if (!fromPoll && note.mtime && state.current.mtime && note.mtime < state.current.mtime) return;
   const domNow = currentContent();
@@ -4301,11 +4817,12 @@ function applyRemoteNote(note, { fromPoll = false } = {}) {
   state.lastRenderedContent = currentContent();
   updateMeta();
   rebuildToc();
+  syncWorksheetBar();
 }
 
 function syncOpenNoteFromServer(notePath) {
   if (!notePath || !state.current || state.current.path !== notePath) return;
-  if (state.dirty || saveChain || saveTimer || state.switching) return;
+  if (state.dirty || saveChain || saveTimer || state.switching || saveConflictActive) return;
   const seq = ++liveNoteSeq;
   api.note(notePath).then((d) => {
     if (seq !== liveNoteSeq) return;
@@ -4316,6 +4833,10 @@ function syncOpenNoteFromServer(notePath) {
 function connectLiveSync() {
   if (typeof window.EventSource !== "function") return;
   if (liveEvents && liveEvents.readyState !== EventSource.CLOSED) return;
+  if (liveEvents) {
+    try { liveEvents.close(); } catch (_) { /* yoksay */ }
+    liveEvents = null;
+  }
   try {
     liveEvents = new EventSource("/api/events");
     liveEvents.onmessage = (ev) => {
@@ -4364,28 +4885,41 @@ function connectLiveSync() {
   } catch (_) { /* yoksay */ }
 }
 
+function isLiveSyncOpen() {
+  return Boolean(liveEvents && typeof window.EventSource === "function" && liveEvents.readyState === EventSource.OPEN);
+}
+
 window.addEventListener("focus", () => {
-  connectLiveSync();
+  const sseOpen = isLiveSyncOpen();
+  if (!sseOpen) connectLiveSync();
   checkMidnightRollover();
-  if (state.current && !state.dirty && !saveChain) {
+  if (!sseOpen && state.current && !state.dirty && !saveTimer && !saveChain && !saveConflictActive && !state.switching) {
     syncOpenNoteFromServer(state.current.path);
   }
 });
 
-// Çift yönlü emniyet ağı (800ms):
-// 1) Hızlı yaz-sil sırasında DOM değişmiş veya önceki kayıt zaman aşımına uğramışsa hemen tekrar kaydeder.
-// 2) Diğer tarayıcıda yapılan değişiklik SSE'den kaçtıysa anında çeker.
+// Hafif emniyet ağı (10 sn):
+// SSE açıkken gereksiz GET /api/note ve DOM serileştirme yapılmaz.
 setInterval(() => {
-  if (document.hidden || !state.current || saveTimer || saveChain || state.switching) return;
-  connectLiveSync();
-  const now = currentContent();
-  if (state.dirty || (now !== state.lastRenderedContent && now !== state.savedContent)) {
-    state.dirty = true;
-    flushSave().catch(() => {});
+  if (document.hidden) return;
+  const sseOpen = isLiveSyncOpen();
+  if (!sseOpen) connectLiveSync();
+  if (!state.current || state.switching) return;
+  if (state.dirty && !saveTimer && !saveChain && !saveConflictActive && Date.now() >= nextSaveRetryAt) {
+    flushSave().catch((err) => {
+      if (isConflictError(err)) return;
+      if (err?.code === "timeout" || err?.code === "network") {
+        const backoff = SAVE_RETRY_DELAYS[Math.min(saveRetryAttempt, SAVE_RETRY_DELAYS.length - 1)];
+        saveRetryAttempt += 1;
+        nextSaveRetryAt = Date.now() + backoff;
+      }
+    });
     return;
   }
-  syncOpenNoteFromServer(state.current.path);
-}, 800);
+  if (!sseOpen && !state.dirty && !saveTimer && !saveChain && !saveConflictActive) {
+    syncOpenNoteFromServer(state.current.path);
+  }
+}, 10000);
 
 window.__murekkepSyncState = () => ({
   path: state.current?.path || null,
@@ -4412,8 +4946,7 @@ async function loadHealth() {
       if (els.vaultSwitcherBtn) els.vaultSwitcherBtn.title = `${h.vaultName || base} (${h.vault}) — Kasaları yönet ve değiştir`;
     }
     if (typeof h.notes === "number") els.vaultCount.textContent = `${h.notes} not`;
-    // Varlık listesini ve çöp kutusu sayısını arka planda hazırla.
-    api.assets().then((d) => { state.assetsCache = d.assets || []; }).catch(() => {});
+    // Çöp kutusu sayısını arka planda hazırla.
     void refreshTrashCount();
   } catch (_) {
     els.vaultLabel.textContent = "vault · bağlantı yok";
@@ -4423,11 +4956,14 @@ async function loadHealth() {
 
 async function init() {
   syncViewToggle();
+  applyFeaturesUi();
   await loadAndSyncPrefs();
+  applyFeaturesUi();
   syncJournalUi();
   await refreshJournalSidebar();
   await refreshTree({ keepExpanded: false });
   await loadHealth();
+  void refreshWarmupBadge();
   connectLiveSync();
   const hashTarget = parseHash();
   if (hashTarget?.kind === "canvas") {
@@ -4444,6 +4980,7 @@ async function init() {
 // ---------------------------------------------------------------- Olaylar
 
 els.newBtn.addEventListener("click", () => { void createNote({}); });
+els.featuresBtn?.addEventListener("click", () => { featuresModal.open(); });
 els.newCanvasBtn?.addEventListener("click", () => { void createCanvasFlow(); });
 els.newFolderBtn?.addEventListener("click", () => { void promptCreateFolder(); });
 els.journalTodayBtn?.addEventListener("click", () => { void openTodayJournal(); });
@@ -4485,7 +5022,14 @@ els.viewSource.addEventListener("click", () => { void switchToSource(); });
 els.viewRich.addEventListener("click", () => { void switchToRich(); });
 els.safetySwitch?.addEventListener("click", () => { void switchToRich(); });
 
-els.search.addEventListener("input", () => renderTree());
+let treeSearchTimer = null;
+els.search.addEventListener("input", () => {
+  clearTimeout(treeSearchTimer);
+  treeSearchTimer = setTimeout(() => {
+    treeSearchTimer = null;
+    renderTree();
+  }, 120);
+});
 
 els.titleInput.addEventListener("input", () => updateChrome());
 els.titleInput.addEventListener("keydown", (e) => {
@@ -4525,9 +5069,13 @@ document.addEventListener("keydown", (e) => {
   if (mod && e.key.toLowerCase() === "s") {
     e.preventDefault();
     if (state.currentCanvas) {
-      flushCanvasSave().then(() => toast("Harita kaydedildi.", "success")).catch((err) => toast(err.message, "error"));
+      flushCanvasSave().then(() => toast("Harita kaydedildi.", "success")).catch((err) => {
+        if (!isConflictError(err)) toast(err.message, "error");
+      });
     } else if (state.current) {
-      flushSave().then(() => toast("Kaydedildi.", "success")).catch((err) => toast(err.message, "error"));
+      flushSave().then(() => toast("Kaydedildi.", "success")).catch((err) => {
+        if (!isConflictError(err)) toast(err.message, "error");
+      });
     }
     return;
   }
@@ -4537,15 +5085,51 @@ document.addEventListener("keydown", (e) => {
     else openCommandPalette("");
     return;
   }
+  if (mod && (e.key === "," || e.code === "Comma") && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    featuresModal.toggle();
+    return;
+  }
   if (mod && (e.key === "\\" || e.code === "Backslash")) {
     e.preventDefault();
     setFocusMode(!els.app?.classList.contains("is-focus-mode"));
     return;
   }
+  if (isFeatureEnabled("youtubeMini") && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === "t" && miniYouTubePlayer.isOpen()) {
+    e.preventDefault();
+    miniYouTubePlayer.insertCurrentTimestamp();
+    return;
+  }
+  if (isFeatureEnabled("flashcardBridge") && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === "r") {
+    const tag = e.target?.tagName;
+    const inSource = state.mode === "source" && e.target === els.source;
+    const inOtherField = (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && !els.blocks?.contains(e.target) && !inSource;
+    let text = "";
+    if (inSource && els.source) {
+      const s = els.source.selectionStart || 0;
+      const en = els.source.selectionEnd || 0;
+      if (en > s) text = els.source.value.slice(s, en).trim();
+    } else {
+      const { selectedText, fullLine } = editor.getSelectedOrActiveText();
+      text = selectedText || (inOtherField ? "" : fullLine) || "";
+    }
+    if (text && text.trim()) {
+      e.preventDefault();
+      void kokoroPlayer.speak(text.trim());
+      return;
+    }
+  }
   if (e.key === "Escape") {
-    if (!els.modal.hidden) { closeConfirm(false); return; }
+    if (!els.modal.hidden) { closeConfirm(confirmDismissValue); return; }
     if (els.promptModal && !els.promptModal.hidden) { closePrompt(null); return; }
     if (drawingModal?.isOpen()) { drawingModal.close(); return; }
+    if (featuresModal?.isOpen()) { featuresModal.close(); return; }
+    if (flashcardModal?.isOpen()) { flashcardModal.close(); return; }
+    if (dictationDiffModal?.isOpen()) { dictationDiffModal.close(); return; }
+    if (activityModal?.isOpen()) { activityModal.close(); return; }
+    if (historyModal?.isOpen()) { historyModal.close(); return; }
+    if (auditModal?.isOpen()) { auditModal.close(); return; }
+    if (todosDrawer?.isOpen()) { todosDrawer.close(); return; }
     if (els.notePickerModal && !els.notePickerModal.hidden) { closeNotePicker(); return; }
     if (els.vaultModal && !els.vaultModal.hidden) { closeVaultModal(); return; }
     if (graphModal?.isOpen()) { graphModal.close(); return; }
@@ -4556,6 +5140,10 @@ document.addEventListener("keydown", (e) => {
     if (els.cmdModal && !els.cmdModal.hidden) { closeCommandPalette(); return; }
     if (els.trashModal && !els.trashModal.hidden) { closeTrashModal(); return; }
     if (els.lightbox && !els.lightbox.hidden) { closeLightbox(); return; }
+    if (audioRecorder?.isOpen() && !audioRecorder.isActive()) { audioRecorder.close(); return; }
+    if (fsrsWarmupDrawer?.isOpen()) { fsrsWarmupDrawer.close(); return; }
+    if (kokoroPlayer?.getState?.().open) { kokoroPlayer.close(); return; }
+    if (miniYouTubePlayer?.isOpen()) { miniYouTubePlayer.close(); return; }
     if (els.sidebar.classList.contains("is-open")) {
       setSidebarOpen(false);
       els.toggleSidebar?.focus();
@@ -4575,10 +5163,34 @@ document.addEventListener("visibilitychange", () => {
     }
   }
 });
-window.addEventListener("beforeunload", () => {
-  if (state.current && state.dirty) saveKeepalive();
+function shouldWarnBeforeUnload() {
+  if (saveConflictActive || saveChain || canvasSaveChain || inkSaveInFlight) return true;
+  if (state.current && state.dirty) {
+    const payload = JSON.stringify(withBaseMtime({ path: state.current.path, content: currentContent() }, state.current.mtime));
+    if (!canUseKeepalive(payload)) return true;
+  }
+  if (state.currentCanvas && state.canvasDirty) {
+    const data = canvasEditor ? canvasEditor.getData() : state.currentCanvas.data;
+    const payload = JSON.stringify(withBaseMtime({ path: state.currentCanvas.path, data }, state.currentCanvas.mtime));
+    if (!canUseKeepalive(payload)) return true;
+  }
+  if (inkPendingPayload) {
+    const { path, refWidth, strokes } = inkPendingPayload;
+    const payload = JSON.stringify(withBaseMtime({ path, refWidth, strokes }, inkPendingPayload.baseMtime ?? inkMtime));
+    if (!canUseKeepalive(payload)) return true;
+  }
+  return false;
+}
+
+window.addEventListener("beforeunload", (e) => {
+  const warn = shouldWarnBeforeUnload();
+  if (state.current && state.dirty && !saveConflictActive) saveKeepalive();
   if (state.currentCanvas && state.canvasDirty) flushCanvasSave({ keepalive: true }).catch(() => {});
   if (inkPendingPayload) flushInkSave({ keepalive: true }).catch(() => {});
+  if (warn) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
 });
 
 // Mobilde seçim sonrası drawer'ı kapat

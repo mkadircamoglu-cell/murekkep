@@ -487,7 +487,14 @@ export function createPets({ onChange } = {}) {
   let actors = [];
   let ball = null; // { el, x, y, vx, vy, ttl }
   let rafId = null;
+  let wakeTimerId = null;
+  let sleepStartedAt = 0;
   let lastTs = 0;
+  let activeBubbles = 0;
+  const reducedMotionMq = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+  let prefersReducedMotion = !!reducedMotionMq?.matches;
 
   function stageBounds() {
     const minX = 12;
@@ -502,13 +509,83 @@ export function createPets({ onChange } = {}) {
     b.style.left = `${Math.round(x)}px`;
     b.style.bottom = `${Math.round(y)}px`;
     stage.appendChild(b);
-    setTimeout(() => b.remove(), 1100);
+    activeBubbles += 1;
+    setTimeout(() => {
+      b.remove();
+      activeBubbles = Math.max(0, activeBubbles - 1);
+    }, 1100);
+  }
+
+  function clearWakeTimer() {
+    if (wakeTimerId !== null) {
+      clearTimeout(wakeTimerId);
+      wakeTimerId = null;
+    }
+    sleepStartedAt = 0;
+  }
+
+  function flushSleepElapsed() {
+    if (!sleepStartedAt) return;
+    const elapsed = Math.max(0, (performance.now() - sleepStartedAt) / 1000);
+    sleepStartedAt = 0;
+    for (const a of actors) {
+      if (a.mode === "idle" || a.mode === "sleep") {
+        a.modeTimer -= elapsed;
+        if (a.mode === "sleep") a.sleepBubbleTimer -= elapsed;
+      }
+    }
+  }
+
+  function actorNeedsFrame() {
+    if (ball || activeBubbles > 0) return true;
+    for (const a of actors) {
+      if (a.y > 0 || a.vy > 0) return true;
+      if (a.mode === "walk") return true;
+    }
+    return false;
+  }
+
+  function scheduleIdleWake() {
+    clearWakeTimer();
+    if (!config.enabled || document.hidden || !actors.length) return;
+    let minWait = 2;
+    for (const a of actors) {
+      if (a.modeTimer > 0) minWait = Math.min(minWait, a.modeTimer);
+      else minWait = 0.05;
+      if (a.mode === "sleep") {
+        minWait = Math.min(minWait, Math.max(0.1, a.sleepBubbleTimer));
+      }
+    }
+    const delayMs = Math.max(50, Math.min(10000, Math.ceil(minWait * 1000)));
+    sleepStartedAt = performance.now();
+    wakeTimerId = setTimeout(() => {
+      wakeTimerId = null;
+      flushSleepElapsed();
+      startLoop();
+    }, delayMs);
+  }
+
+  function drawActorIfNeeded(a, frame) {
+    const key = `${frame}|${a.dir}|${config.scale}`;
+    if (a._renderedKey !== key) {
+      a._renderedKey = key;
+      // Sprite'larımız doğal olarak sola bakıyor (dir < 0); sağa giderken flipX = true
+      drawPetSprite(a.canvas, a.def, frame, config.scale, a.dir > 0);
+    }
+    const rx = Math.round(a.x);
+    const ry = Math.round(-a.y);
+    const posKey = `${rx},${ry}`;
+    if (a._posKey !== posKey) {
+      a._posKey = posKey;
+      a.el.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+    }
   }
 
   function buildActors() {
     stage.textContent = "";
     actors = [];
     ball = null;
+    activeBubbles = 0;
     if (!config.enabled) return;
     const { minX, maxX } = stageBounds();
     const span = Math.max(80, maxX - minX);
@@ -535,27 +612,31 @@ export function createPets({ onChange } = {}) {
         y: 0, // zıplama yüksekliği
         vy: 0,
         dir: index % 2 === 0 ? 1 : -1, // 1: sağa, -1: sola (sprite sola dönükse ters çevrilir)
-        mode: "walk", // walk | idle | sleep
-        modeTimer: 3 + Math.random() * 5,
+        mode: prefersReducedMotion ? "idle" : "walk", // walk | idle | sleep
+        modeTimer: prefersReducedMotion ? (6 + Math.random() * 6) : (3 + Math.random() * 5),
         animTimer: 0,
         frameToggle: false,
         sleepBubbleTimer: 0,
+        _renderedKey: "",
+        _posKey: "",
       };
       wrap.addEventListener("click", (e) => {
         e.stopPropagation();
-        actor.vy = 185;
-        actor.mode = "walk";
+        flushSleepElapsed();
+        actor.vy = prefersReducedMotion ? 90 : 185;
+        actor.mode = prefersReducedMotion ? "idle" : "walk";
         actor.modeTimer = 3.5;
         spawnBubble(actor.x + 12, 38 + config.scale * 3, "♥", "pet-heart");
+        startLoop();
       });
-      drawPetSprite(canvas, def, "idle", config.scale, actor.dir > 0);
-      wrap.style.transform = `translate3d(${Math.round(actor.x)}px, 0px, 0)`;
+      drawActorIfNeeded(actor, "idle");
       actors.push(actor);
     });
   }
 
   function throwBall() {
     if (!config.enabled) return;
+    flushSleepElapsed();
     if (ball) ball.el.remove();
     const { minX, maxX } = stageBounds();
     const elBall = document.createElement("div");
@@ -574,15 +655,14 @@ export function createPets({ onChange } = {}) {
       a.mode = "walk";
       a.modeTimer = 6;
     }
+    startLoop();
   }
 
   function step(ts) {
-    if (!config.enabled) {
-      rafId = null;
-      return;
-    }
+    rafId = null;
+    if (!config.enabled || document.hidden) return;
     if (!lastTs) lastTs = ts;
-    const dt = Math.min(0.08, (ts - lastTs) / 1000);
+    const dt = Math.min(0.08, Math.max(0, (ts - lastTs) / 1000));
     lastTs = ts;
 
     const { minX, maxX } = stageBounds();
@@ -633,7 +713,16 @@ export function createPets({ onChange } = {}) {
         a.modeTimer -= dt;
         if (a.modeTimer <= 0) {
           const r = Math.random();
-          if (r < 0.58) {
+          if (prefersReducedMotion) {
+            if (r < 0.65) {
+              a.mode = "idle";
+              a.modeTimer = 6 + Math.random() * 6;
+            } else {
+              a.mode = "sleep";
+              a.modeTimer = 8 + Math.random() * 6;
+              a.sleepBubbleTimer = 2.5;
+            }
+          } else if (r < 0.58) {
             a.mode = "walk";
             a.modeTimer = 3.5 + Math.random() * 5.5;
             if (Math.random() < 0.45) a.dir = -a.dir;
@@ -654,17 +743,19 @@ export function createPets({ onChange } = {}) {
         } else if (a.mode === "sleep") {
           a.sleepBubbleTimer -= dt;
           if (a.sleepBubbleTimer <= 0) {
-            a.sleepBubbleTimer = 1.9;
+            a.sleepBubbleTimer = prefersReducedMotion ? 3.8 : 1.9;
             spawnBubble(a.x + 14, 30 + config.scale * 3, "zZ", "pet-zzz");
           }
         }
       }
 
-      a.animTimer += dt;
-      const stepPeriod = ball ? 0.16 : 0.24;
-      if (a.animTimer >= stepPeriod) {
-        a.animTimer = 0;
-        a.frameToggle = !a.frameToggle;
+      if (a.mode === "walk") {
+        a.animTimer += dt;
+        const stepPeriod = ball ? 0.16 : 0.24;
+        if (a.animTimer >= stepPeriod) {
+          a.animTimer = 0;
+          a.frameToggle = !a.frameToggle;
+        }
       }
 
       const frame = a.mode === "walk"
@@ -672,21 +763,25 @@ export function createPets({ onChange } = {}) {
         : a.mode === "sleep"
           ? "sleep"
           : "idle";
-      // Sprite'larımız doğal olarak sola bakıyor (dir < 0); sağa giderken flipX = true
-      drawPetSprite(a.canvas, a.def, frame, config.scale, a.dir > 0);
-      a.el.style.transform = `translate3d(${Math.round(a.x)}px, ${Math.round(-a.y)}px, 0)`;
+      drawActorIfNeeded(a, frame);
     }
 
-    rafId = requestAnimationFrame(step);
+    if (actorNeedsFrame()) {
+      rafId = requestAnimationFrame(step);
+    } else {
+      scheduleIdleWake();
+    }
   }
 
   function startLoop() {
-    if (rafId !== null || !config.enabled) return;
+    clearWakeTimer();
+    if (rafId !== null || !config.enabled || document.hidden) return;
     lastTs = 0;
     rafId = requestAnimationFrame(step);
   }
 
   function stopLoop() {
+    clearWakeTimer();
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -705,10 +800,35 @@ export function createPets({ onChange } = {}) {
     else if (config.enabled) startLoop();
   });
 
+  if (reducedMotionMq) {
+    const onRmChange = (ev) => {
+      prefersReducedMotion = !!ev.matches;
+      if (prefersReducedMotion) {
+        for (const a of actors) {
+          if (a.mode === "walk" && !ball) {
+            a.mode = "idle";
+            a.modeTimer = 6 + Math.random() * 6;
+          }
+        }
+      }
+      if (config.enabled && !document.hidden) startLoop();
+    };
+    if (typeof reducedMotionMq.addEventListener === "function") {
+      reducedMotionMq.addEventListener("change", onRmChange);
+    } else if (typeof reducedMotionMq.addListener === "function") {
+      reducedMotionMq.addListener(onRmChange);
+    }
+  }
+
   window.addEventListener("resize", () => {
     const { minX, maxX } = stageBounds();
     for (const a of actors) {
-      a.x = Math.max(minX, Math.min(maxX, a.x));
+      const clamped = Math.max(minX, Math.min(maxX, a.x));
+      if (clamped !== a.x) {
+        a.x = clamped;
+        const frame = a.mode === "walk" ? (a.frameToggle ? "walk1" : "walk2") : (a.mode === "sleep" ? "sleep" : "idle");
+        drawActorIfNeeded(a, frame);
+      }
     }
   });
 

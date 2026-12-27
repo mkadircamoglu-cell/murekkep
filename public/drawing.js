@@ -64,6 +64,68 @@ function r1(n) {
   return Math.round(n * 10) / 10;
 }
 
+// Ramer-Douglas-Peucker nokta sadeleştirme (serbest çizim performansı ve SVG boyutu için)
+export function simplifyPointsRDP(points, epsilon = 0.75) {
+  if (!Array.isArray(points)) return [];
+  const len = points.length;
+  if (len <= 2 || !(epsilon > 0)) return points.map((p) => [p[0], p[1]]);
+
+  const epsSq = epsilon * epsilon;
+  const keep = new Uint8Array(len);
+  keep[0] = 1;
+  keep[len - 1] = 1;
+
+  const stack = [[0, len - 1]];
+  while (stack.length) {
+    const [start, end] = stack.pop();
+    if (end - start <= 1) continue;
+    const ax = points[start][0];
+    const ay = points[start][1];
+    const bx = points[end][0];
+    const by = points[end][1];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const segLenSq = dx * dx + dy * dy;
+
+    let maxDistSq = -1;
+    let index = -1;
+    for (let i = start + 1; i < end; i += 1) {
+      const px = points[i][0];
+      const py = points[i][1];
+      let dSq;
+      if (segLenSq === 0) {
+        const ex = px - ax;
+        const ey = py - ay;
+        dSq = ex * ex + ey * ey;
+      } else {
+        let t = ((px - ax) * dx + (py - ay) * dy) / segLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const cx = ax + t * dx;
+        const cy = ay + t * dy;
+        const ex = px - cx;
+        const ey = py - cy;
+        dSq = ex * ex + ey * ey;
+      }
+      if (dSq > maxDistSq) {
+        maxDistSq = dSq;
+        index = i;
+      }
+    }
+
+    if (maxDistSq > epsSq && index !== -1) {
+      keep[index] = 1;
+      stack.push([start, index], [index, end]);
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    if (keep[i]) out.push([points[i][0], points[i][1]]);
+  }
+  return out;
+}
+
 function escapeXml(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
@@ -785,6 +847,13 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
   const svgStage = modalEl.querySelector("#draw-svg");
   const worldG = modalEl.querySelector("#draw-world");
   const elementsG = modalEl.querySelector("#draw-elements");
+  let activeG = modalEl.querySelector("#draw-active");
+  if (!activeG && worldG && elementsG) {
+    activeG = document.createElementNS(SVG_NS, "g");
+    activeG.id = "draw-active";
+    activeG.setAttribute("class", "ex-active-layer");
+    worldG.insertBefore(activeG, elementsG.nextSibling);
+  }
   const overlayG = modalEl.querySelector("#draw-overlay");
   const textEditor = modalEl.querySelector("#draw-text-input");
   const titleEl = modalEl.querySelector("#draw-modal-title");
@@ -921,33 +990,50 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     syncInspector();
   }
 
-  function syncInspector() {
-    const src = getActiveStyleSource();
+  const strokeSwatches = [];
+  const fillSwatches = [];
+
+  function buildColorPalettes() {
     if (strokeWrap) {
       strokeWrap.textContent = "";
+      strokeSwatches.length = 0;
       for (const c of STROKE_COLORS) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = `ex-swatch${src.stroke === c.value ? " is-active" : ""}`;
+        b.className = "ex-swatch";
         b.style.background = c.value;
         b.title = c.label;
         b.setAttribute("aria-label", c.label);
         b.addEventListener("click", () => applyStyleToSelection({ stroke: c.value }));
         strokeWrap.appendChild(b);
+        strokeSwatches.push({ btn: b, value: c.value });
       }
     }
     if (fillWrap) {
       fillWrap.textContent = "";
+      fillSwatches.length = 0;
       for (const c of FILL_COLORS) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = `ex-swatch${c.value === "transparent" ? " is-transparent" : ""}${(src.fill || "transparent") === c.value ? " is-active" : ""}`;
+        b.className = `ex-swatch${c.value === "transparent" ? " is-transparent" : ""}`;
         if (c.value !== "transparent") b.style.background = c.value;
         b.title = c.label;
         b.setAttribute("aria-label", c.label);
         b.addEventListener("click", () => applyStyleToSelection({ fill: c.value }));
         fillWrap.appendChild(b);
+        fillSwatches.push({ btn: b, value: c.value });
       }
+    }
+  }
+
+  function syncInspector() {
+    const src = getActiveStyleSource();
+    for (const item of strokeSwatches) {
+      item.btn.classList.toggle("is-active", src.stroke === item.value);
+    }
+    const fillVal = src.fill || "transparent";
+    for (const item of fillSwatches) {
+      item.btn.classList.toggle("is-active", fillVal === item.value);
     }
     for (const b of fillStyleBtns) b.classList.toggle("is-active", (src.fillStyle || "hachure") === b.dataset.fillStyle);
     for (const b of widthBtns) b.classList.toggle("is-active", Number(b.dataset.strokeWidth) === Number(src.strokeWidth || 2.5));
@@ -961,6 +1047,8 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     const selActions = propPanel?.querySelector("#draw-sel-actions");
     if (selActions) selActions.hidden = !hasSel;
   }
+
+  buildColorPalettes();
 
   function syncButtons() {
     if (undoBtn) undoBtn.disabled = undoStack.length === 0;
@@ -1061,18 +1149,47 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     }
   }
 
-  function render() {
+  function clearActiveLayer() {
+    if (activeG) activeG.textContent = "";
+  }
+
+  function render({ excludeIds = null } = {}) {
     if (!elementsG) return;
     elementsG.textContent = "";
     for (const el of elements) {
       if (editingTextEl && editingTextEl.id === el.id && el.type === "text") continue;
+      if (excludeIds && excludeIds.has(el.id)) continue;
       const node = renderElementSvgNode(el);
       if (eraseMarkedIds.has(el.id)) node.classList.add("is-erase-marked");
       elementsG.appendChild(node);
     }
+    if (!excludeIds) clearActiveLayer();
     renderOverlay();
     applyTransform();
     syncButtons();
+  }
+
+  function updateActiveDrawNode(el) {
+    if (!activeG) {
+      render();
+      return;
+    }
+    if (el.type === "freedraw" && activeG.firstChild && activeG.firstChild.dataset?.elId === el.id) {
+      const path = activeG.firstChild.querySelector("path");
+      if (path) {
+        path.setAttribute("d", pointsToSmoothD(el.points || []));
+        return;
+      }
+    }
+    activeG.textContent = "";
+    activeG.appendChild(renderElementSvgNode(el));
+  }
+
+  function elementGeometryChanged(a, b) {
+    return (
+      a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h ||
+      a.x1 !== b.x1 || a.y1 !== b.y1 || a.x2 !== b.x2 || a.y2 !== b.y2
+    );
   }
 
   // ---------------------------------------------------------------- Metin Düzenleme (Doğrudan Tuval Üzerinde)
@@ -1181,15 +1298,22 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
       const target = elements.find((x) => selectedIds.has(x.id));
       if (target) {
         svgStage.setPointerCapture(e.pointerId);
-        pushUndo();
+        const orig = clone(target);
         action = {
           kind: "resize",
           pointerId: e.pointerId,
           handle: handleName,
           el: target,
-          orig: clone(target),
+          orig,
           start: pt,
+          undoSnapshot: clone(elements),
+          undoPushed: false,
+          activeIds: new Set([target.id]),
         };
+        if (activeG) {
+          render({ excludeIds: action.activeIds });
+          updateActiveDrawNode(target);
+        }
         return;
       }
     }
@@ -1278,8 +1402,13 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     }
     elements.push(el);
     selectedIds = new Set([el.id]);
-    action = { kind: "draw", pointerId: e.pointerId, el, start: pt };
-    render();
+    action = { kind: "draw", pointerId: e.pointerId, el, start: pt, activeIds: new Set([el.id]) };
+    if (activeG) {
+      render({ excludeIds: action.activeIds });
+      updateActiveDrawNode(el);
+    } else {
+      render();
+    }
   });
 
   svgStage?.addEventListener("pointermove", (e) => {
@@ -1299,15 +1428,39 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
       if (!action.moved && Math.hypot(dx, dy) > 2 / scale) {
         pushUndo();
         action.moved = true;
+        if (activeG) {
+          const activeIds = new Set(action.originals.keys());
+          render({ excludeIds: activeIds });
+          const wrap = document.createElementNS(SVG_NS, "g");
+          for (const el of elements) {
+            const orig = action.originals.get(el.id);
+            if (!orig) continue;
+            wrap.appendChild(renderElementSvgNode(orig));
+          }
+          activeG.textContent = "";
+          activeG.appendChild(wrap);
+          action.activeWrap = wrap;
+        }
       }
       if (action.moved) {
         for (const el of elements) {
           const orig = action.originals.get(el.id);
           if (!orig) continue;
-          Object.assign(el, clone(orig));
-          moveElement(el, dx, dy);
+          if (el.type === "line" || el.type === "arrow") {
+            el.x1 = orig.x1 + dx; el.y1 = orig.y1 + dy;
+            el.x2 = orig.x2 + dx; el.y2 = orig.y2 + dy;
+          } else if (el.type === "freedraw") {
+            el.points = (orig.points || []).map(([px, py]) => [r1(px + dx), r1(py + dy)]);
+          } else {
+            el.x = orig.x + dx; el.y = orig.y + dy;
+          }
         }
-        render();
+        if (action.activeWrap) {
+          action.activeWrap.setAttribute("transform", `translate(${r1(dx)}, ${r1(dy)})`);
+          renderOverlay();
+        } else {
+          render();
+        }
       }
       return;
     }
@@ -1329,7 +1482,18 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
         el.w = r1(Math.max(12, Math.abs(x2 - x1)));
         el.h = r1(Math.max(12, Math.abs(y2 - y1)));
       }
-      render();
+      if (!action.undoPushed && elementGeometryChanged(el, orig)) {
+        undoStack.push(action.undoSnapshot);
+        if (undoStack.length > 80) undoStack.shift();
+        redoStack = [];
+        action.undoPushed = true;
+      }
+      if (activeG) {
+        updateActiveDrawNode(el);
+        renderOverlay();
+      } else {
+        render();
+      }
       return;
     }
 
@@ -1390,7 +1554,12 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
         el.w = r1(Math.max(4, Math.abs(w)));
         el.h = r1(Math.max(4, Math.abs(h)));
       }
-      render();
+      if (activeG) {
+        updateActiveDrawNode(el);
+        if (el.type !== "freedraw") renderOverlay();
+      } else {
+        render();
+      }
     }
   });
 
@@ -1399,6 +1568,7 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     try { svgStage.releasePointerCapture(e.pointerId); } catch (_) { /* yoksay */ }
     const done = action;
     action = null;
+    clearActiveLayer();
 
     if (done.kind === "erase") {
       if (eraseMarkedIds.size > 0) {
@@ -1410,8 +1580,22 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
       render();
       return;
     }
+    if (done.kind === "move") {
+      render();
+      return;
+    }
+    if (done.kind === "resize") {
+      if (done.undoPushed && !elementGeometryChanged(done.el, done.orig)) {
+        undoStack.pop();
+      }
+      render();
+      return;
+    }
     if (done.kind === "draw") {
       const el = normalizeElement(done.el);
+      if (el.type === "freedraw" && Array.isArray(el.points) && el.points.length > 2) {
+        el.points = simplifyPointsRDP(el.points, 0.75).map(([px, py]) => [r1(px), r1(py)]);
+      }
       const b = getBounds(el);
       if (el.type !== "freedraw" && b.w < 4 && b.h < 4) {
         elements = elements.filter((x) => x.id !== el.id);
@@ -1493,18 +1677,48 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
   for (const b of roughBtns) b.addEventListener("click", () => applyStyleToSelection({ roughness: Number(b.dataset.roughness) }));
   for (const b of fontBtns) b.addEventListener("click", () => applyStyleToSelection({ fontFamily: b.dataset.fontFamily }));
 
+  let opacityDrag = null; // { snapshot, startValue, pushed }
+  function startOpacityDrag() {
+    if (selectedIds.size > 0 && !opacityDrag) {
+      opacityDrag = {
+        snapshot: clone(elements),
+        startValue: Number(opacityInput.value),
+        pushed: false,
+      };
+    }
+  }
+  function finishOpacityDrag() {
+    if (!opacityDrag) return;
+    const endValue = Number(opacityInput.value);
+    if (opacityDrag.pushed && endValue === opacityDrag.startValue) {
+      undoStack.pop();
+      syncButtons();
+    }
+    opacityDrag = null;
+  }
+  opacityInput?.addEventListener("pointerdown", startOpacityDrag);
+  opacityInput?.addEventListener("focus", startOpacityDrag);
   opacityInput?.addEventListener("input", () => {
     const v = Number(opacityInput.value);
     if (opacityVal) opacityVal.textContent = `${v}%`;
     style.opacity = v;
     if (selectedIds.size > 0) {
+      if (opacityDrag && !opacityDrag.pushed && v !== opacityDrag.startValue) {
+        undoStack.push(opacityDrag.snapshot);
+        if (undoStack.length > 80) undoStack.shift();
+        redoStack = [];
+        opacityDrag.pushed = true;
+        if (undoBtn) undoBtn.disabled = undoStack.length === 0;
+        if (redoBtn) redoBtn.disabled = redoStack.length === 0;
+      }
       for (const el of elements) if (selectedIds.has(el.id)) el.opacity = v;
       render();
     }
   });
-  opacityInput?.addEventListener("pointerdown", () => {
-    if (selectedIds.size > 0) pushUndo();
-  });
+  opacityInput?.addEventListener("change", finishOpacityDrag);
+  opacityInput?.addEventListener("pointerup", finishOpacityDrag);
+  opacityInput?.addEventListener("pointercancel", finishOpacityDrag);
+  opacityInput?.addEventListener("blur", finishOpacityDrag);
 
   layerFrontBtn?.addEventListener("click", () => {
     if (!selectedIds.size) return;
@@ -1656,9 +1870,22 @@ export function createDrawingModal({ modalEl, onSave, onToast }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  exportPngBtn?.addEventListener("click", () => {
+  const propsToggleBtn = modalEl.querySelector("#draw-props-toggle");
+  propsToggleBtn?.addEventListener("click", () => {
+    if (!propPanel) return;
+    const isOpen = propPanel.classList.toggle("is-mobile-open");
+    propsToggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    propsToggleBtn.classList.toggle("is-active", isOpen);
+  });
+
+  exportPngBtn?.addEventListener("click", async () => {
     commitInlineTextEditor();
     if (!elements.length) { onToast?.("Dışa aktarılacak çizim yok.", "error"); return; }
+    try {
+      if (typeof document.fonts?.load === "function") {
+        await document.fonts.load("600 24px Caveat");
+      }
+    } catch (_) { /* font yüklenemezse mevcut yedek fontla devam et */ }
     const svgText = serializeDrawingSvg({ elements, bgId, transparent: transparentExport, darkFallback: isThemeDark() });
     const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -2021,12 +2248,35 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
         layer.appendChild(renderInkStrokeNode(st, sx));
       }
       if (drawing?.stroke) {
+        drawing.sx = sx;
+        drawing.layer = layer;
         drawing.el = renderInkStrokeNode(drawing.stroke, sx);
         layer.appendChild(drawing.el);
       }
       svgEl.appendChild(layer);
     }
     syncUi();
+  }
+
+  function updateActiveInkNode() {
+    if (!drawing?.stroke || !drawing.layer) return;
+    const st = drawing.stroke;
+    const sx = drawing.sx || currentScaleX();
+    if ((st.tool === "pen" || st.tool === "highlighter") && drawing.el) {
+      const path = drawing.el.querySelector("path");
+      if (path) {
+        const pts = (st.points || []).map(([x, y]) => [x * sx, y]);
+        path.setAttribute("d", pointsToSmoothD(pts));
+        return;
+      }
+    }
+    const nextNode = renderInkStrokeNode(st, sx);
+    if (drawing.el && drawing.el.parentNode === drawing.layer) {
+      drawing.layer.replaceChild(nextNode, drawing.el);
+    } else {
+      drawing.layer.appendChild(nextNode);
+    }
+    drawing.el = nextNode;
   }
 
   function pushUndo() {
@@ -2061,9 +2311,17 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
     if (visBtn) visBtn.textContent = visible ? "Gizle" : "Göster";
   }
 
+  const colorSwatches = [];
+  function syncInkColorSwatches() {
+    for (const item of colorSwatches) {
+      item.btn.classList.toggle("is-active", color === item.value);
+    }
+  }
+
   function buildColors() {
     if (!colorWrap) return;
     colorWrap.textContent = "";
+    colorSwatches.length = 0;
     for (const c of INK_COLORS) {
       const b = document.createElement("button");
       b.type = "button";
@@ -2074,10 +2332,11 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
       b.addEventListener("click", () => {
         color = c.value;
         if (tool === "eraser") tool = "pen";
-        buildColors();
+        syncInkColorSwatches();
         syncUi();
       });
       colorWrap.appendChild(b);
+      colorSwatches.push({ btn: b, value: c.value });
     }
   }
 
@@ -2117,6 +2376,7 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
       refWidth = Math.max(240, Math.round(pageEl.clientWidth || 720));
     }
     svgEl.setPointerCapture(e.pointerId);
+    syncSize();
     const [x, y] = localPoint(e);
 
     if (tool === "eraser") {
@@ -2164,7 +2424,7 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
       st.x2 = x;
       st.y2 = y;
     }
-    render();
+    updateActiveInkNode();
   });
 
   function endPointer(e) {
@@ -2177,6 +2437,9 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
     if (!drawing || drawing.pointerId !== e.pointerId) return;
     try { svgEl.releasePointerCapture(e.pointerId); } catch (_) { /* yoksay */ }
     const finished = drawing.stroke;
+    if ((finished.tool === "pen" || finished.tool === "highlighter") && Array.isArray(finished.points) && finished.points.length > 2) {
+      finished.points = simplifyPointsRDP(finished.points, 0.75).map(([px, py]) => [r1(px), r1(py)]);
+    }
     drawing = null;
     strokes.push(finished);
     render();
@@ -2191,7 +2454,7 @@ export function createNoteInkOverlay({ scrollEl, pageEl, svgEl, barEl, toggleBtn
       tool = b.dataset.inkTool || "pen";
       if (tool === "highlighter" && (color === "#1e1e1e" || color === "#f8fafc")) {
         color = "#f59e0b";
-        buildColors();
+        syncInkColorSwatches();
       }
       syncUi();
     });

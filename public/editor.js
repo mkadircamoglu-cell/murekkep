@@ -9,6 +9,11 @@ import {
 import {
   renderDatabaseBlock, createEmptyDatabase, createTradingJournalDatabase, cloneDbData,
 } from "./database.js";
+import {
+  splitInlineMath, hasInlineMath, renderLatexToMathML, renderHighlightedCode,
+} from "./modules/math-highlight.js";
+import { enhanceAudioCard } from "./modules/study-lab.js";
+import { parseYouTubeTime } from "./modules/youtube-player.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 function icon(name, size = 18) {
@@ -86,6 +91,7 @@ const SLASH_ITEMS = [
 ];
 
 export function createEditor({ root, container, callbacks = {} }) {
+  const isFeat = (id) => (typeof callbacks.isFeatureEnabled === "function" ? callbacks.isFeatureEnabled(id) !== false : true);
   let blocks = [];
   let activeId = null;
   let noteGen = 0;
@@ -95,8 +101,19 @@ export function createEditor({ root, container, callbacks = {} }) {
   let wikiCache = [];
   let dragDepth = 0;
   const pendingFiles = new Map(); // blockId -> File
+  const blockDomMap = new Map(); // blockId -> HTMLElement
+  const dirtyBlockIds = new Set(); // DOM -> model senkronu bekleyen bloklar
+  const renderedSelectedIds = new Set(); // DOM'da .is-selected olan bloklar
+  const nestedDetailsTextMap = new WeakMap(); // kapalı iç <details> için tembel kaynak metni
+  const pendingResizeTas = new Set();
+  let resizeRafId = 0;
+  let needsFullSync = false;
+  let hasNumberedBlocks = false;
+  let markersDirty = false;
+  let activeBlockEl = null;
   let previewQueue = [];
   let previewInFlight = 0;
+  let lastActiveAudioEl = null;
 
   // Çoklu blok seçimi, geri al / yinele ve blok sürükleme durumu
   const selectedIds = new Set();
@@ -110,6 +127,7 @@ export function createEditor({ root, container, callbacks = {} }) {
   let redoStack = [];
   let undoTypingTimer = null;
   let undoTypingPending = false;
+  let undoTypingBlockId = null;
   let draggingBlockId = null;
   let dragDropTargetId = null;
   let dragDropPos = "after"; // "before" | "after"
@@ -153,6 +171,34 @@ export function createEditor({ root, container, callbacks = {} }) {
       });
       bar.appendChild(btn);
     }
+    const sep = el("span", "format-sep");
+    sep.setAttribute("aria-hidden", "true");
+    bar.appendChild(sep);
+
+    const speakBtn = el("button", "format-btn fmt-speak", "Dinle");
+    speakBtn.type = "button";
+    speakBtn.title = "Kokoro-82M ile seslendir (Alt+R)";
+    speakBtn.setAttribute("aria-label", "Kokoro-82M ile seslendir (Alt+R)");
+    speakBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const { selectedText } = getSelectedOrActiveText();
+      if (selectedText) callbacks.onSpeakText?.(selectedText);
+      hideFormatBar();
+    });
+    bar.appendChild(speakBtn);
+
+    const cardBtn = el("button", "format-btn fmt-flashcard", "Fiş Yap");
+    cardBtn.type = "button";
+    cardBtn.title = "Kartlar (FSRS-6) uygulamasına fiş gönder";
+    cardBtn.setAttribute("aria-label", "Kartlar (FSRS-6) uygulamasına fiş gönder");
+    cardBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const { selectedText, fullLine } = getSelectedOrActiveText();
+      callbacks.onSendFlashcard?.({ selectedText, fullLine });
+      hideFormatBar();
+    });
+    bar.appendChild(cardBtn);
+
     document.body.appendChild(bar);
     return bar;
   })();
@@ -161,40 +207,52 @@ export function createEditor({ root, container, callbacks = {} }) {
     formatBar.hidden = true;
   }
 
-  function cloneBlocks(list) {
-    return (list || []).map((b) => ({
+  function cloneOneBlock(b) {
+    return {
       ...b,
       preview: b.preview ? { ...b.preview } : b.preview,
       headers: Array.isArray(b.headers) ? [...b.headers] : b.headers,
       aligns: Array.isArray(b.aligns) ? [...b.aligns] : b.aligns,
       rows: Array.isArray(b.rows) ? b.rows.map((r) => [...r]) : b.rows,
       data: b.type === "database" ? cloneDbData(b.data) : b.data,
-    }));
+    };
   }
 
-  function pushUndo({ fromTyping = false } = {}) {
+  function cloneBlocks(list) {
+    return (list || []).map(cloneOneBlock);
+  }
+
+  function pushUndo({ fromTyping = false, activeId: targetId = null } = {}) {
     if (fromTyping) {
-      if (undoTypingPending) {
+      if (undoTypingPending && undoTypingBlockId === targetId) {
         clearTimeout(undoTypingTimer);
-        undoTypingTimer = setTimeout(() => { undoTypingPending = false; }, 650);
+        undoTypingTimer = setTimeout(() => { undoTypingPending = false; undoTypingBlockId = null; }, 650);
         return;
       }
       undoTypingPending = true;
+      undoTypingBlockId = targetId;
       clearTimeout(undoTypingTimer);
-      undoTypingTimer = setTimeout(() => { undoTypingPending = false; }, 650);
+      undoTypingTimer = setTimeout(() => { undoTypingPending = false; undoTypingBlockId = null; }, 650);
     } else {
       undoTypingPending = false;
+      undoTypingBlockId = null;
       clearTimeout(undoTypingTimer);
     }
     const ed = activeId ? editableOf(activeId) : null;
     const caretOffset = ed ? (plainOffsetIn(ed) ?? 0) : 0;
-    undoStack.push({ blocks: cloneBlocks(blocks), activeId, caretOffset });
+    const snapBlocks = targetId
+      ? blocks.map((b) => (b.id === targetId ? cloneOneBlock(b) : b))
+      : cloneBlocks(blocks);
+    undoStack.push({ blocks: snapBlocks, activeId, caretOffset });
     if (undoStack.length > MAX_HISTORY) undoStack.shift();
     redoStack = [];
   }
 
   function restoreSnapshot(snap) {
     if (!snap) return;
+    undoTypingPending = false;
+    undoTypingBlockId = null;
+    clearTimeout(undoTypingTimer);
     clearBlockSelection();
     hideFormatBar();
     closePopup(false);
@@ -229,11 +287,18 @@ export function createEditor({ root, container, callbacks = {} }) {
   }
 
   function syncBlockSelectionUI() {
-    container.querySelectorAll(".block.is-selected").forEach((n) => {
-      if (!selectedIds.has(n.dataset.id)) n.classList.remove("is-selected");
-    });
+    for (const id of [...renderedSelectedIds]) {
+      if (!selectedIds.has(id)) {
+        blockEl(id)?.classList.remove("is-selected");
+        renderedSelectedIds.delete(id);
+      }
+    }
     for (const id of selectedIds) {
-      blockEl(id)?.classList.add("is-selected");
+      const node = blockEl(id);
+      if (node) {
+        node.classList.add("is-selected");
+        renderedSelectedIds.add(id);
+      }
     }
   }
 
@@ -247,11 +312,13 @@ export function createEditor({ root, container, callbacks = {} }) {
         }
       }
     }
-    if (!selectedIds.size) return;
+    if (!selectedIds.size && !renderedSelectedIds.size) return;
+    for (const id of selectedIds) blockEl(id)?.classList.remove("is-selected");
+    for (const id of renderedSelectedIds) blockEl(id)?.classList.remove("is-selected");
     selectedIds.clear();
+    renderedSelectedIds.clear();
     selectionAnchorId = null;
     selectionFocusId = null;
-    container.querySelectorAll(".block.is-selected").forEach((n) => n.classList.remove("is-selected"));
   }
 
   function syncDomRangeForSelectedBlocks() {
@@ -322,7 +389,90 @@ export function createEditor({ root, container, callbacks = {} }) {
 
   // ------------------------------------------------------------- yardımcılar
 
-  const blockEl = (id) => container.querySelector(`.block[data-id="${CSS.escape(id)}"]`);
+  function blockEl(id) {
+    if (!id) return null;
+    const cached = blockDomMap.get(id);
+    if (cached) {
+      if (cached.parentNode === container) return cached;
+      blockDomMap.delete(id);
+    }
+    const found = container.querySelector(`.block[data-id="${CSS.escape(id)}"]`);
+    if (found) blockDomMap.set(id, found);
+    return found;
+  }
+  function removeBlockDom(id) {
+    const node = blockDomMap.get(id) || container.querySelector(`.block[data-id="${CSS.escape(id)}"]`);
+    blockDomMap.delete(id);
+    dirtyBlockIds.delete(id);
+    renderedSelectedIds.delete(id);
+    if (activeBlockEl === node) activeBlockEl = null;
+    node?.remove();
+  }
+  function invalidateBlockStats(block) {
+    if (!block) return;
+    block._wordCount = undefined;
+    block._todoTotal = undefined;
+    block._todoDone = undefined;
+  }
+  function computeBlockWordCount(b) {
+    if (!b) return 0;
+    if (b.type === "table") {
+      const all = [...(b.headers || []), ...(b.rows || []).flat()].join(" ");
+      const words = stripInline(all).match(/\S+/g);
+      return words ? words.length : 0;
+    }
+    if (b.type === "database") {
+      const d = b.data || {};
+      const parts = [d.title || ""];
+      for (const row of d.rows || []) {
+        if (row.notes) parts.push(row.notes);
+        for (const val of Object.values(row.values || {})) {
+          if (typeof val === "string") parts.push(val);
+        }
+      }
+      const words = stripInline(parts.join(" ")).match(/\S+/g);
+      return words ? words.length : 0;
+    }
+    const t = b.type === "code"
+      ? String(b.code || "")
+      : b.type === "details"
+        ? [b.summary, b.text].filter(Boolean).join(" ")
+        : String(b.text || "");
+    const words = stripInline(t).match(/\S+/g);
+    return words ? words.length : 0;
+  }
+  function computeBlockTodoStats(b) {
+    if (!b) return { total: 0, done: 0 };
+    if (b.type === "todo") {
+      return { total: 1, done: b.checked ? 1 : 0 };
+    }
+    if (b.type === "details" && b.text) {
+      let total = 0;
+      let done = 0;
+      const walkTodos = (list) => {
+        for (const ib of list || []) {
+          if (ib.type === "todo") {
+            total += 1;
+            if (ib.checked) done += 1;
+          } else if (ib.type === "details" && ib.text) {
+            walkTodos(parseBlocks(ib.text));
+          }
+        }
+      };
+      walkTodos(parseBlocks(b.text));
+      return { total, done };
+    }
+    return { total: 0, done: 0 };
+  }
+  function markBlockDirty(id, block = null) {
+    if (!id) return;
+    dirtyBlockIds.add(id);
+    invalidateBlockStats(block || byId(id));
+  }
+  function markListDirty(addedNumbered = false) {
+    if (addedNumbered) hasNumberedBlocks = true;
+    if (hasNumberedBlocks) markersDirty = true;
+  }
   const editableOf = (id) => blockEl(id)?.querySelector(".block-editable");
   const byId = (id) => blocks.find((b) => b.id === id);
 
@@ -395,7 +545,26 @@ export function createEditor({ root, container, callbacks = {} }) {
   function appendInline(parent, tokens) {
     for (const tok of tokens) {
       if (tok.type === "text") {
-        parent.appendChild(document.createTextNode(tok.text));
+        if (isFeat("mathAndCodeHighlight") && hasInlineMath(tok.text)) {
+          for (const seg of splitInlineMath(tok.text)) {
+            if (seg.type === "math") {
+              const chip = el("span", `math-chip${seg.display ? " math-display" : ""}`);
+              chip.contentEditable = "false";
+              chip.dataset.math = seg.display ? `$$${seg.value}$$` : `$${seg.value}$`;
+              chip.title = chip.dataset.math;
+              try {
+                chip.appendChild(renderLatexToMathML(seg.value, { display: !!seg.display }));
+              } catch (_) {
+                chip.textContent = chip.dataset.math;
+              }
+              parent.appendChild(chip);
+            } else {
+              parent.appendChild(document.createTextNode(seg.value));
+            }
+          }
+        } else {
+          parent.appendChild(document.createTextNode(tok.text));
+        }
       } else if (tok.type === "strong") {
         const s = el("strong"); appendInline(s, tok.children); parent.appendChild(s);
       } else if (tok.type === "em") {
@@ -466,6 +635,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (n.dataset && n.dataset.wiki != null) { out += `[[${n.dataset.wiki}]]`; continue; }
       if (n.dataset && n.dataset.embed != null) { out += `![[${n.dataset.embed}]]`; continue; }
       if (n.dataset && n.dataset.inlineImage != null) { out += n.dataset.inlineImage; continue; }
+      if (n.dataset && n.dataset.math != null) { out += n.dataset.math; continue; }
       const tag = n.tagName;
       if (tag === "BR") { out += "\n"; continue; }
       if (tag === "STRONG" || tag === "B") { out += wrapEmphasis(serializeNodes(n.childNodes), "**"); continue; }
@@ -485,47 +655,84 @@ export function createEditor({ root, container, callbacks = {} }) {
 
   function syncTextBlock(block) {
     const target = editableOf(block.id);
-    if (target) block.text = serializeNodes(target.childNodes).replace(/\n+$/, (m, off, s) => (s.trim() === "" ? "" : m));
-    if (target) syncEmptyClass(target);
+    if (!target) return;
+    const next = serializeNodes(target.childNodes).replace(/\n+$/, (m, off, s) => (s.trim() === "" ? "" : m));
+    if (next !== block.text) {
+      block.text = next;
+      invalidateBlockStats(block);
+    }
+    syncEmptyClass(target);
   }
 
   function syncEmptyClass(target) {
-    const empty = !target.querySelector("[data-wiki],[data-embed]") && target.textContent.trim() === "";
+    const empty = !target.querySelector("[data-wiki],[data-embed],[data-math]") && target.textContent.trim() === "";
     target.classList.toggle("is-empty", empty);
   }
 
-  /** Tüm blokları DOM'dan senkronlar (kaydetmeden önce çağrılır). */
-  function syncAll() {
-    for (const b of blocks) {
-      if (TEXT_TYPES.has(b.type)) syncTextBlock(b);
-      if (b.type === "code") {
-        const wrap = blockEl(b.id);
-        const ta = wrap?.querySelector(".code-input");
-        const lang = wrap?.querySelector(".code-lang");
-        if (ta) b.code = ta.value;
-        if (lang) b.lang = lang.value.trim();
+  function syncBlockFromDom(b) {
+    if (!b) return;
+    if (TEXT_TYPES.has(b.type)) syncTextBlock(b);
+    if (b.type === "code") {
+      const wrap = blockEl(b.id);
+      const ta = wrap?.querySelector(".code-input");
+      const lang = wrap?.querySelector(".code-lang");
+      if (ta && ta.value !== b.code) {
+        b.code = ta.value;
+        invalidateBlockStats(b);
       }
-      if (b.type === "details" && b.isEditing) {
-        const wrap = blockEl(b.id);
-        const sumIn = wrap?.querySelector(".details-summary-input");
-        const bodyIn = wrap?.querySelector(".details-body-input");
-        if (sumIn) b.summary = sumIn.value;
-        if (bodyIn) b.text = bodyIn.value;
-      }
+      if (lang) b.lang = lang.value.trim();
     }
-    renumberMarkers();
+    if (b.type === "details" && b.isEditing) {
+      const wrap = blockEl(b.id);
+      const sumIn = wrap?.querySelector(".details-summary-input");
+      const bodyIn = wrap?.querySelector(".details-body-input");
+      let changed = false;
+      if (sumIn && sumIn.value !== b.summary) { b.summary = sumIn.value; changed = true; }
+      if (bodyIn && bodyIn.value !== b.text) { b.text = bodyIn.value; changed = true; }
+      if (changed) invalidateBlockStats(b);
+    }
+    if (b.type === "callout") {
+      const titleInp = blockEl(b.id)?.querySelector(".callout-title-input");
+      if (titleInp && titleInp.value !== b.title) b.title = titleInp.value;
+    }
   }
 
-  function renumberMarkers() {
+  /** Kirli blokları (veya forceAll / ilk durumda tümünü) DOM'dan senkronlar. */
+  function syncAll({ forceAll = false } = {}) {
+    if (forceAll || needsFullSync) {
+      for (const b of blocks) syncBlockFromDom(b);
+      dirtyBlockIds.clear();
+      needsFullSync = false;
+    } else if (dirtyBlockIds.size > 0) {
+      for (const id of dirtyBlockIds) {
+        const b = byId(id);
+        if (b) syncBlockFromDom(b);
+      }
+      dirtyBlockIds.clear();
+    }
+    if (markersDirty && hasNumberedBlocks) renumberMarkers();
+  }
+
+  function renumberMarkers({ force = false } = {}) {
+    if (!force && !markersDirty) return;
+    if (!force && !hasNumberedBlocks) {
+      markersDirty = false;
+      return;
+    }
     let n = 0;
     let prevNumbered = false;
+    let seenNumbered = false;
     for (const b of blocks) {
       if (b.type !== "numbered") { n = 0; prevNumbered = false; continue; }
+      seenNumbered = true;
       n = (prevNumbered && !b.newGroup) ? n + 1 : (b.number || 1);
       prevNumbered = true;
       const m = blockEl(b.id)?.querySelector(".marker-number");
-      if (m) m.textContent = `${n}.`;
+      const label = `${n}.`;
+      if (m && m.textContent !== label) m.textContent = label;
     }
+    hasNumberedBlocks = seenNumbered;
+    markersDirty = false;
   }
 
   // ------------------------------------------------------------- render
@@ -598,7 +805,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       cap.textContent = block.name || block.url || "";
       fig.appendChild(cap);
     }
-    fig.appendChild(mediaActions(block, { editableDrawing: isDrawingSvg }));
+    fig.appendChild(mediaActions(block, { editableDrawing: isDrawingSvg && isFeat("drawingAndInk") }));
     return fig;
   }
 
@@ -701,12 +908,19 @@ export function createEditor({ root, container, callbacks = {} }) {
       player.controls = true;
       player.preload = "metadata";
       player.src = src;
+      player.addEventListener("play", () => { lastActiveAudioEl = player; });
       player.addEventListener("error", () => {
         if (wrap.querySelector(".audio-error")) return;
         wrap.classList.add("is-audio-error");
         wrap.appendChild(el("p", "audio-error", "Ses dosyası bulunamadı — dosya mevcut dizinde veya kasada olmayabilir."));
       });
       wrap.appendChild(player);
+      if (isFeat("studyLab")) {
+        enhanceAudioCard(wrap, player, {
+          src,
+          toast: (m, k) => (callbacks.onToast || callbacks.onMessage)?.(m, k),
+        });
+      }
     } else {
       wrap.appendChild(el("p", "audio-error", "Ses dosyası yolu geçersiz."));
     }
@@ -784,6 +998,24 @@ export function createEditor({ root, container, callbacks = {} }) {
     ext.appendChild(icon("external-link", 16));
     card.appendChild(ext);
     wrap.appendChild(card);
+
+    if (block.videoId && isFeat("youtubeMini")) {
+      const inlinePlayBtn = el("button", "mini-btn yt-inline-play-btn", "Sayfada Oynat");
+      inlinePlayBtn.type = "button";
+      inlinePlayBtn.dataset.action = "play-youtube-inline";
+      inlinePlayBtn.title = "Sağ altta mini oynatıcıda aç";
+      inlinePlayBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacks.onPlayYouTubeInline?.({
+          videoId: block.videoId,
+          url: block.url,
+          title: block.title || "YouTube videosu",
+          startSec: parseYouTubeTime(block.url),
+        });
+      });
+      wrap.appendChild(inlinePlayBtn);
+    }
 
     const rm = el("button", "icon-btn media-remove", null);
     rm.type = "button"; rm.dataset.action = "remove-block";
@@ -896,6 +1128,18 @@ export function createEditor({ root, container, callbacks = {} }) {
     return wrap;
   }
 
+  function focusCodeInput(wrap) {
+    if (!wrap) return;
+    const prev = wrap.querySelector(".code-preview");
+    const ta = wrap.querySelector(".code-input");
+    if (prev) prev.hidden = true;
+    if (ta) {
+      ta.hidden = false;
+      scheduleAutoResize(ta);
+      ta.focus();
+    }
+  }
+
   function renderCodeBody(block) {
     const wrap = el("div", "code-block");
     const head = el("div", "code-head");
@@ -915,18 +1159,98 @@ export function createEditor({ root, container, callbacks = {} }) {
     headRight.appendChild(copyBtn);
     head.appendChild(headRight);
     wrap.appendChild(head);
+
+    const preview = el("pre", "code-preview mono");
+    preview.tabIndex = 0;
+    preview.setAttribute("role", "button");
+    preview.setAttribute("aria-label", "Kodu düzenlemek için tıklayın");
+
     const ta = document.createElement("textarea");
     ta.className = "code-input mono";
     ta.value = block.code || "";
     ta.spellcheck = false;
     ta.setAttribute("aria-label", "Kod bloğu");
     ta.rows = Math.max(2, String(block.code || "").split("\n").length);
+
+    const updatePreview = () => {
+      preview.textContent = "";
+      const val = ta.value;
+      if (!val) {
+        preview.classList.add("is-placeholder");
+        preview.textContent = "Kodu düzenlemek için tıklayın…";
+      } else {
+        preview.classList.remove("is-placeholder");
+        preview.appendChild(renderHighlightedCode(val, langInput.value));
+      }
+    };
+
+    const useHighlightPreview = isFeat("mathAndCodeHighlight");
+    const enterEdit = () => {
+      if (!useHighlightPreview) {
+        scheduleAutoResize(ta);
+        ta.focus();
+        return;
+      }
+      preview.hidden = true;
+      ta.hidden = false;
+      scheduleAutoResize(ta);
+      ta.focus();
+    };
+
+    preview.addEventListener("click", enterEdit);
+    preview.addEventListener("focus", enterEdit);
+    ta.addEventListener("blur", () => {
+      if (!useHighlightPreview) return;
+      updatePreview();
+      ta.hidden = true;
+      preview.hidden = false;
+    });
+    langInput.addEventListener("input", () => {
+      if (useHighlightPreview) updatePreview();
+    });
+
+    const hasCode = String(block.code || "").length > 0;
+    if (useHighlightPreview) {
+      updatePreview();
+      preview.hidden = !hasCode;
+      ta.hidden = hasCode;
+    } else {
+      preview.hidden = true;
+      ta.hidden = false;
+    }
+
+    wrap.appendChild(preview);
     wrap.appendChild(ta);
-    requestAnimationFrame(() => autoResizeCode(ta));
+    if (!ta.hidden) scheduleAutoResize(ta);
     return wrap;
   }
 
+  function flushAutoResizeQueue() {
+    resizeRafId = 0;
+    if (!pendingResizeTas.size) return;
+    const list = [];
+    for (const ta of pendingResizeTas) {
+      if (ta && document.contains(ta)) list.push(ta);
+    }
+    pendingResizeTas.clear();
+    if (!list.length) return;
+    for (const ta of list) ta.style.height = "auto";
+    const heights = list.map((ta) => ta.scrollHeight);
+    for (let i = 0; i < list.length; i += 1) {
+      list[i].style.height = `${heights[i]}px`;
+    }
+  }
+
+  function scheduleAutoResize(ta) {
+    if (!ta) return;
+    pendingResizeTas.add(ta);
+    if (!resizeRafId) {
+      resizeRafId = requestAnimationFrame(flushAutoResizeQueue);
+    }
+  }
+
   function autoResizeCode(ta) {
+    if (!ta) return;
     ta.style.height = "auto";
     ta.style.height = `${ta.scrollHeight}px`;
   }
@@ -939,6 +1263,13 @@ export function createEditor({ root, container, callbacks = {} }) {
     const wrap = el("div", "md-table-block");
     const scroller = el("div", "md-table-scroll");
     const table = el("table", "md-table");
+
+    const focusTableCell = (trow, tcol) => {
+      const freshBlock = blockEl(block.id);
+      const rootTable = freshBlock?.querySelector(".md-table") || table;
+      const target = rootTable.querySelector(`[data-trow="${trow}"][data-tcol="${tcol}"]`);
+      if (target) target.click();
+    };
 
     const bindCell = (cellEl, getVal, setVal, { isHeader = false } = {}) => {
       const renderDisplay = () => {
@@ -956,24 +1287,86 @@ export function createEditor({ root, container, callbacks = {} }) {
         const inp = document.createElement("input");
         inp.type = "text";
         inp.className = "md-table-input";
-        inp.value = String(getVal() ?? "");
+        const originalVal = String(getVal() ?? "");
+        inp.value = originalVal;
         inp.setAttribute("aria-label", isHeader ? "Tablo başlığı" : "Tablo hücresi");
+        let pushedUndo = false;
         let finished = false;
+        inp.addEventListener("input", () => {
+          if (finished) return;
+          if (!pushedUndo) {
+            pushUndo({ activeId: block.id });
+            pushedUndo = true;
+          }
+          setVal(inp.value);
+          markBlockDirty(block.id, block);
+          notifyChange();
+        });
         const commitVal = () => {
           if (finished) return;
           finished = true;
           const prev = String(getVal() ?? "");
           if (inp.value !== prev) {
-            pushUndo();
+            if (!pushedUndo) pushUndo({ activeId: block.id });
             setVal(inp.value);
+            markBlockDirty(block.id, block);
+            notifyChange({ immediate: true });
+          } else if (pushedUndo) {
+            markBlockDirty(block.id, block);
             notifyChange({ immediate: true });
           }
           renderDisplay();
         };
         inp.addEventListener("blur", commitVal);
         inp.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter") { ev.preventDefault(); inp.blur(); }
-          else if (ev.key === "Escape") { ev.preventDefault(); finished = true; renderDisplay(); }
+          const trow = Number(cellEl.dataset.trow);
+          const tcol = Number(cellEl.dataset.tcol);
+          const colCount = block.headers.length;
+          const rowCount = block.rows.length;
+          if (ev.key === "Tab") {
+            ev.preventDefault();
+            commitVal();
+            if (!ev.shiftKey) {
+              if (tcol + 1 < colCount) {
+                focusTableCell(trow, tcol + 1);
+              } else if (trow + 1 < rowCount) {
+                focusTableCell(trow + 1, 0);
+              } else {
+                pushUndo({ activeId: block.id });
+                block.rows.push(block.headers.map(() => ""));
+                markBlockDirty(block.id, block);
+                rerenderBlock(block.id);
+                notifyChange({ immediate: true });
+                focusTableCell(block.rows.length - 1, 0);
+              }
+            } else if (tcol - 1 >= 0) {
+              focusTableCell(trow, tcol - 1);
+            } else if (trow - 1 >= -1) {
+              focusTableCell(trow - 1, colCount - 1);
+            }
+          } else if (ev.key === "Enter") {
+            ev.preventDefault();
+            commitVal();
+            if (trow + 1 < rowCount) {
+              focusTableCell(trow + 1, tcol);
+            } else {
+              pushUndo({ activeId: block.id });
+              block.rows.push(block.headers.map(() => ""));
+              markBlockDirty(block.id, block);
+              rerenderBlock(block.id);
+              notifyChange({ immediate: true });
+              focusTableCell(trow + 1, tcol);
+            }
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            finished = true;
+            if (pushedUndo) {
+              setVal(originalVal);
+              markBlockDirty(block.id, block);
+              notifyChange({ immediate: true });
+            }
+            renderDisplay();
+          }
         });
         cellEl.textContent = "";
         cellEl.appendChild(inp);
@@ -986,6 +1379,8 @@ export function createEditor({ root, container, callbacks = {} }) {
     const hTr = document.createElement("tr");
     block.headers.forEach((_, ci) => {
       const th = document.createElement("th");
+      th.dataset.trow = "-1";
+      th.dataset.tcol = String(ci);
       if (block.aligns[ci]) th.style.textAlign = block.aligns[ci];
       bindCell(th, () => block.headers[ci], (v) => { block.headers[ci] = v; }, { isHeader: true });
       hTr.appendChild(th);
@@ -995,10 +1390,11 @@ export function createEditor({ root, container, callbacks = {} }) {
     addColBtn.type = "button";
     addColBtn.title = "Sütun ekle";
     addColBtn.addEventListener("click", () => {
-      pushUndo();
+      pushUndo({ activeId: block.id });
       block.headers.push(`Sütun ${block.headers.length + 1}`);
       block.aligns.push("");
       for (const r of block.rows) r.push("");
+      markBlockDirty(block.id, block);
       rerenderBlock(block.id);
       notifyChange({ immediate: true });
     });
@@ -1012,18 +1408,34 @@ export function createEditor({ root, container, callbacks = {} }) {
       const tr = document.createElement("tr");
       block.headers.forEach((_, ci) => {
         const td = document.createElement("td");
+        td.dataset.trow = String(ri);
+        td.dataset.tcol = String(ci);
         if (block.aligns[ci]) td.style.textAlign = block.aligns[ci];
         bindCell(td, () => row[ci] ?? "", (v) => { row[ci] = v; });
         tr.appendChild(td);
       });
       const actTd = el("td", "md-table-action-col");
+      if (isFeat("flashcardBridge")) {
+        const cardBtn = el("button", "md-table-card-btn", "Fiş");
+        cardBtn.type = "button";
+        cardBtn.title = "Bu satırdan Kartlar fişi oluştur";
+        cardBtn.setAttribute("aria-label", "Bu satırdan Kartlar fişi oluştur");
+        cardBtn.addEventListener("click", () => {
+          callbacks.onSendFlashcard?.({
+            selectedText: String(row[0] || "").trim(),
+            fullLine: row.filter((c) => c != null && String(c).trim()).join(" — "),
+          });
+        });
+        actTd.appendChild(cardBtn);
+      }
       const rmRowBtn = el("button", "md-table-row-del");
       rmRowBtn.type = "button";
       rmRowBtn.title = "Satırı sil";
       rmRowBtn.appendChild(icon("x", 12));
       rmRowBtn.addEventListener("click", () => {
-        pushUndo();
+        pushUndo({ activeId: block.id });
         block.rows.splice(ri, 1);
+        markBlockDirty(block.id, block);
         rerenderBlock(block.id);
         notifyChange({ immediate: true });
       });
@@ -1039,8 +1451,9 @@ export function createEditor({ root, container, callbacks = {} }) {
     const addRowBtn = el("button", "md-table-add-row", "+ Satır ekle");
     addRowBtn.type = "button";
     addRowBtn.addEventListener("click", () => {
-      pushUndo();
+      pushUndo({ activeId: block.id });
       block.rows.push(block.headers.map(() => ""));
+      markBlockDirty(block.id, block);
       rerenderBlock(block.id);
       notifyChange({ immediate: true });
     });
@@ -1049,10 +1462,11 @@ export function createEditor({ root, container, callbacks = {} }) {
       const delColBtn = el("button", "md-table-add-row", "− Son sütunu sil");
       delColBtn.type = "button";
       delColBtn.addEventListener("click", () => {
-        pushUndo();
+        pushUndo({ activeId: block.id });
         block.headers.pop();
         block.aligns.pop();
         for (const r of block.rows) r.pop();
+        markBlockDirty(block.id, block);
         rerenderBlock(block.id);
         notifyChange({ immediate: true });
       });
@@ -1203,6 +1617,7 @@ export function createEditor({ root, container, callbacks = {} }) {
           player.controls = true;
           player.preload = "metadata";
           player.src = src;
+          player.addEventListener("play", () => { lastActiveAudioEl = player; });
           box.appendChild(player);
           frag.appendChild(box);
         }
@@ -1243,7 +1658,13 @@ export function createEditor({ root, container, callbacks = {} }) {
         box.appendChild(head);
         const content = el("div", "details-content");
         content.hidden = !nestedOpen;
-        content.appendChild(renderDetailsContent(ib.text || "", depth + 1));
+        if (nestedOpen) {
+          content.appendChild(renderDetailsContent(ib.text || "", depth + 1));
+          content.dataset.rendered = "1";
+        } else {
+          content.dataset.rendered = "0";
+          nestedDetailsTextMap.set(content, { text: ib.text || "", depth: depth + 1 });
+        }
         box.appendChild(content);
         frag.appendChild(box);
       } else if (ib.text) {
@@ -1289,7 +1710,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       foot.appendChild(el("span", "details-edit-hint mono", "Markdown desteklenir · Ctrl+Enter: tamamla"));
       box.appendChild(foot);
 
-      requestAnimationFrame(() => { if (document.contains(ta)) autoResizeCode(ta); });
+      scheduleAutoResize(ta);
       return box;
     }
 
@@ -1327,7 +1748,12 @@ export function createEditor({ root, container, callbacks = {} }) {
 
     const content = el("div", "details-content");
     content.hidden = !isOpen;
-    content.appendChild(renderDetailsContent(block.text || "", 0));
+    if (isOpen) {
+      content.appendChild(renderDetailsContent(block.text || "", 0));
+      content.dataset.rendered = "1";
+    } else {
+      content.dataset.rendered = "0";
+    }
     box.appendChild(content);
 
     return box;
@@ -1376,6 +1802,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       }
       if (block.type === "bullet") row.appendChild(el("span", "marker marker-bullet", "•"));
       if (block.type === "numbered") row.appendChild(el("span", "marker marker-number", "1."));
+      let calloutBody = null;
       if (block.type === "callout") {
         const tone = calloutToneOf(block.calloutType);
         const meta = CALLOUT_INFO[String(block.calloutType || "info").toLowerCase()] || CALLOUT_INFO[tone] || CALLOUT_INFO.info;
@@ -1386,6 +1813,14 @@ export function createEditor({ root, container, callbacks = {} }) {
         badge.setAttribute("aria-label", `Kutu türü: ${meta.label} (değiştirmek için tıklayın)`);
         badge.appendChild(icon(meta.icon, 16));
         row.appendChild(badge);
+        calloutBody = el("div", "callout-body");
+        const titleInp = document.createElement("input");
+        titleInp.type = "text";
+        titleInp.className = "callout-title-input";
+        titleInp.value = block.title || "";
+        titleInp.placeholder = "Başlık…";
+        titleInp.setAttribute("aria-label", "Bilgi kutusu başlığı");
+        calloutBody.appendChild(titleInp);
       }
       const ed = el("div", "block-editable");
       ed.contentEditable = "true";
@@ -1400,7 +1835,12 @@ export function createEditor({ root, container, callbacks = {} }) {
         block.type === "quote" ? "Alıntı" : "Yazın veya / yazın";
       renderEditable(block, ed);
       if (block.type === "todo" && block.checked) ed.classList.add("is-done");
-      row.appendChild(ed);
+      if (calloutBody) {
+        calloutBody.appendChild(ed);
+        row.appendChild(calloutBody);
+      } else {
+        row.appendChild(ed);
+      }
       body.appendChild(row);
     } else if (block.type === "code") {
       body.appendChild(renderCodeBody(block));
@@ -1412,11 +1852,13 @@ export function createEditor({ root, container, callbacks = {} }) {
       body.appendChild(renderDatabaseBlock(block, {
         pushUndo,
         onMutate: ({ rerender = true, immediate = true } = {}) => {
+          invalidateBlockStats(block);
           if (rerender) rerenderBlock(block.id);
           notifyChange({ immediate });
         },
         rerenderOnly: () => rerenderBlock(block.id),
         onOpenRowDetail: (payload) => callbacks.onOpenDbRow?.(payload),
+        showPerformanceStrip: isFeat("tradingPack"),
       }));
     } else if (block.type === "hr") {
       const hrBox = el("div", "hr-block");
@@ -1435,12 +1877,27 @@ export function createEditor({ root, container, callbacks = {} }) {
       queueLinkPreview(block);
     }
     wrap.appendChild(body);
+    blockDomMap.set(block.id, wrap);
+    if (block.type === "numbered") markListDirty(true);
     return wrap;
   }
 
   function renderAll() {
+    blockDomMap.clear();
+    dirtyBlockIds.clear();
+    renderedSelectedIds.clear();
+    activeBlockEl = null;
+    needsFullSync = false;
     container.textContent = "";
-    for (const b of blocks) container.appendChild(buildBlockElement(b));
+    const frag = document.createDocumentFragment();
+    let seenNumbered = false;
+    for (const b of blocks) {
+      if (b.type === "numbered") seenNumbered = true;
+      frag.appendChild(buildBlockElement(b));
+    }
+    container.appendChild(frag);
+    hasNumberedBlocks = seenNumbered;
+    markersDirty = seenNumbered;
     renumberMarkers();
     if (activeId && byId(activeId)) markActive();
   }
@@ -1451,12 +1908,23 @@ export function createEditor({ root, container, callbacks = {} }) {
     const old = blockEl(id);
     const wasFocused = old && old.contains(document.activeElement);
     const fresh = buildBlockElement(blocks[idx]);
+    if (id === activeId) {
+      fresh.classList.add("is-active");
+      activeBlockEl = fresh;
+    } else if (activeBlockEl === old) {
+      activeBlockEl = null;
+    }
+    if (selectedIds.has(id)) {
+      fresh.classList.add("is-selected");
+      renderedSelectedIds.add(id);
+    }
     if (old) old.replaceWith(fresh); else container.appendChild(fresh);
+    if (blocks[idx].type === "numbered") markListDirty(true);
     renumberMarkers();
     if (wasFocused) {
       const ed = fresh.querySelector(".block-editable");
       if (ed) setCaretByPlainOffset(ed, keepCaretOffset ?? ed.textContent.length);
-      if (blocks[idx].type === "code") fresh.querySelector(".code-input")?.focus();
+      if (blocks[idx].type === "code") focusCodeInput(fresh);
       if (blocks[idx].type === "details") {
         const target = blocks[idx].isEditing
           ? fresh.querySelector(".details-summary-input")
@@ -1467,9 +1935,14 @@ export function createEditor({ root, container, callbacks = {} }) {
   }
 
   function markActive() {
-    container.querySelectorAll(".block.is-active").forEach((n) => n.classList.remove("is-active"));
+    if (activeBlockEl && activeBlockEl.parentNode === container) {
+      activeBlockEl.classList.remove("is-active");
+    } else {
+      container.querySelectorAll(".block.is-active").forEach((n) => n.classList.remove("is-active"));
+    }
     const n = activeId ? blockEl(activeId) : null;
     if (n) n.classList.add("is-active");
+    activeBlockEl = n || null;
   }
 
   // ------------------------------------------------------------- popover (slash / wiki / blok menü)
@@ -1572,9 +2045,16 @@ export function createEditor({ root, container, callbacks = {} }) {
   // ------------------------------------------------------------- slash menü
 
   function slashItemsFor(query) {
+    const allowed = SLASH_ITEMS.filter((it) => {
+      if (it.id === "trading") return isFeat("database") && isFeat("tradingPack");
+      if (it.id === "database") return isFeat("database");
+      if (it.id === "drawing") return isFeat("drawingAndInk");
+      if (it.id === "audio") return isFeat("audioRecorder");
+      return true;
+    });
     const q = foldTr(query).replace(/^(h)([123])$/, "$1$2");
-    if (!q) return SLASH_ITEMS;
-    return SLASH_ITEMS.filter((it) => foldTr(`${it.label} ${it.keys}`).includes(q));
+    if (!q) return allowed;
+    return allowed.filter((it) => foldTr(`${it.label} ${it.keys}`).includes(q));
   }
 
   function openSlashMenu(block, elRoot) {
@@ -1599,8 +2079,10 @@ export function createEditor({ root, container, callbacks = {} }) {
   function applySlash(action, block) {
     const idx = blocks.findIndex((b) => b.id === block.id);
     if (idx === -1) return;
+    pushUndo();
     const clearPrefix = () => {
       block.text = String(block.text || "").replace(/(^|[\s\n])\/[^\s/]*$/, "$1").trim();
+      invalidateBlockStats(block);
     };
     clearPrefix();
     if (action === "drawing") {
@@ -1678,7 +2160,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       block.code = block.text ? stripInline(block.text) : "";
       block.text = "";
       rerenderBlock(block.id);
-      blockEl(block.id)?.querySelector(".code-input")?.focus();
+      focusCodeInput(blockEl(block.id));
     } else if (action === "callout") {
       block.type = "callout";
       block.calloutType = block.calloutType || "info";
@@ -1725,9 +2207,12 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (action === "trading") callbacks.onSuggestWidePage?.();
     } else {
       block.type = action; // todo | bullet | numbered | quote
+      invalidateBlockStats(block);
+      if (action === "numbered") markListDirty(true);
       rerenderBlock(block.id);
       focusBlock(block.id, "end");
     }
+    markListDirty(action === "numbered");
     renumberMarkers();
     notifyChange();
   }
@@ -1843,6 +2328,7 @@ export function createEditor({ root, container, callbacks = {} }) {
   }
 
   function applyWikiSelection(block, elRoot, item) {
+    pushUndo({ activeId: block.id });
     const insert = item.heading ? `[[${item.targetTitle}#${item.heading}]]` : `[[${item.targetTitle}]]`;
     const sel = window.getSelection();
     const anchor = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
@@ -1895,8 +2381,10 @@ export function createEditor({ root, container, callbacks = {} }) {
       block.type = type;
       block.text = rest;
       Object.assign(block, extra);
+      invalidateBlockStats(block);
+      if (type === "numbered") markListDirty(true);
       rerenderBlock(block.id, { keepCaretOffset: 0 });
-      if (type === "code") blockEl(block.id)?.querySelector(".code-input")?.focus();
+      if (type === "code") focusCodeInput(blockEl(block.id));
       else focusBlock(block.id, caret <= (raw.length - rest.length) ? 0 : "end");
       notifyChange();
       return true;
@@ -1933,7 +2421,27 @@ export function createEditor({ root, container, callbacks = {} }) {
     ];
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
-      if (!parent || parent.closest("strong, em, del, code, a, [data-wiki], [data-embed]")) continue;
+      if (!parent || parent.closest("strong, em, del, code, a, [data-wiki], [data-embed], [data-math]")) continue;
+      if (isFeat("mathAndCodeHighlight") && hasInlineMath(node.nodeValue)) {
+        const off = stripInline(textBeforeCaret(elRoot)).length;
+        syncTextBlock(block);
+        rerenderBlock(block.id, { keepCaretOffset: off });
+        const fresh = editableOf(block.id);
+        if (fresh) {
+          const sel = window.getSelection();
+          const curNode = sel?.rangeCount ? sel.getRangeAt(0).startContainer : null;
+          const curEl = curNode?.nodeType === 1 ? curNode : curNode?.parentElement;
+          const inChip = curEl?.closest?.("[data-math]");
+          if (inChip && fresh.contains(inChip)) {
+            const r = document.createRange();
+            r.setStartAfter(inChip);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+          }
+        }
+        return true;
+      }
       for (const p of patterns) {
         const m = node.nodeValue.match(p);
         if (!m) continue;
@@ -1967,6 +2475,10 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (!text.trim()) { hideFormatBar(); return; }
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) { hideFormatBar(); return; }
+    const showFc = isFeat("flashcardBridge");
+    formatBar.querySelectorAll(".format-sep, .fmt-speak, .fmt-flashcard").forEach((node) => {
+      node.hidden = !showFc;
+    });
     formatBar.hidden = false;
     const bw = formatBar.offsetWidth || 190;
     const bh = formatBar.offsetHeight || 36;
@@ -1986,7 +2498,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     const blockWrap = ed.closest(".block");
     const block = blockWrap ? byId(blockWrap.dataset.id) : null;
     if (!block) return;
-    pushUndo();
+    pushUndo({ activeId: block.id });
     if (cmd === "bold") {
       document.execCommand("bold", false, null);
     } else if (cmd === "italic") {
@@ -2033,7 +2545,7 @@ export function createEditor({ root, container, callbacks = {} }) {
         }
         const curBlock = byId(block.id);
         if (!curBlock) return;
-        pushUndo();
+        pushUndo({ activeId: curBlock.id });
         const a = document.createElement("a");
         a.setAttribute("href", clean);
         a.setAttribute("target", "_blank");
@@ -2124,34 +2636,37 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (startIsText && endIsText) {
       for (let i = startIdx + 1; i <= endIdx; i += 1) {
         pendingFiles.delete(blocks[i].id);
-        blockEl(blocks[i].id)?.remove();
+        removeBlockDom(blocks[i].id);
       }
       blocks.splice(startIdx + 1, endIdx - startIdx);
       startBlock.text = beforeRaw + insertText + afterRaw;
+      invalidateBlockStats(startBlock);
       rerenderBlock(startBlock.id);
       focusBlock(startBlock.id, beforePlainLen + insertText.length);
     } else if (startIsText) {
       for (let i = startIdx + 1; i <= endIdx; i += 1) {
         pendingFiles.delete(blocks[i].id);
-        blockEl(blocks[i].id)?.remove();
+        removeBlockDom(blocks[i].id);
       }
       blocks.splice(startIdx + 1, endIdx - startIdx);
       startBlock.text = beforeRaw + insertText;
+      invalidateBlockStats(startBlock);
       rerenderBlock(startBlock.id);
       focusBlock(startBlock.id, beforePlainLen + insertText.length);
     } else if (endIsText) {
       for (let i = startIdx; i < endIdx; i += 1) {
         pendingFiles.delete(blocks[i].id);
-        blockEl(blocks[i].id)?.remove();
+        removeBlockDom(blocks[i].id);
       }
       blocks.splice(startIdx, endIdx - startIdx);
       endBlock.text = insertText + afterRaw;
+      invalidateBlockStats(endBlock);
       rerenderBlock(endBlock.id);
       focusBlock(endBlock.id, insertText.length);
     } else {
       for (let i = startIdx; i <= endIdx; i += 1) {
         pendingFiles.delete(blocks[i].id);
-        blockEl(blocks[i].id)?.remove();
+        removeBlockDom(blocks[i].id);
       }
       blocks.splice(startIdx, endIdx - startIdx + 1);
       if (!blocks.length) {
@@ -2164,6 +2679,7 @@ export function createEditor({ root, container, callbacks = {} }) {
         focusBlock(neighbor.id, TEXT_TYPES.has(neighbor.type) ? "end" : 0);
       }
     }
+    markListDirty();
     renumberMarkers();
     notifyChange({ immediate: true });
     return true;
@@ -2180,7 +2696,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (toRemove.has(blocks[i].id)) {
         firstRemovedIdx = Math.min(firstRemovedIdx, i);
         pendingFiles.delete(blocks[i].id);
-        blockEl(blocks[i].id)?.remove();
+        removeBlockDom(blocks[i].id);
         blocks.splice(i, 1);
       }
     }
@@ -2194,6 +2710,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       const neighbor = blocks[Math.min(firstRemovedIdx, blocks.length - 1)];
       if (neighbor) focusBlock(neighbor.id, TEXT_TYPES.has(neighbor.type) ? "end" : 0);
     }
+    markListDirty();
     renumberMarkers();
     notifyChange({ immediate: true });
   }
@@ -2228,6 +2745,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     } else {
       renderAll();
     }
+    markListDirty();
     renumberMarkers();
     focusBlock(id, TEXT_TYPES.has(item.type) ? "end" : 0);
     notifyChange({ immediate: true });
@@ -2236,15 +2754,34 @@ export function createEditor({ root, container, callbacks = {} }) {
   function moveBlocksToTarget(movingIds, targetId, pos = "after") {
     const moveSet = new Set(movingIds);
     if (!moveSet.size || moveSet.has(targetId)) return;
-    pushUndo();
     const moving = blocks.filter((b) => moveSet.has(b.id));
+    if (!moving.length) return;
     const remaining = blocks.filter((b) => !moveSet.has(b.id));
     const tIdx = remaining.findIndex((b) => b.id === targetId);
     if (tIdx === -1) return;
+    pushUndo();
     const insertAt = pos === "before" ? tIdx : tIdx + 1;
     remaining.splice(insertAt, 0, ...moving);
     blocks = remaining;
-    renderAll();
+    const targetNode = blockEl(targetId);
+    if (targetNode) {
+      let refNode = pos === "before" ? targetNode : targetNode.nextSibling;
+      if (pos === "after") {
+        while (refNode && moveSet.has(refNode.dataset?.id)) {
+          refNode = refNode.nextSibling;
+        }
+      }
+      const frag = document.createDocumentFragment();
+      for (const b of moving) {
+        const node = blockEl(b.id);
+        if (node) frag.appendChild(node);
+      }
+      container.insertBefore(frag, refNode);
+      markListDirty();
+      renumberMarkers();
+    } else {
+      renderAll();
+    }
     syncBlockSelectionUI();
     notifyChange({ immediate: true });
   }
@@ -2262,6 +2799,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     const refEl = refId ? blockEl(refId) : container.lastElementChild;
     const fresh = buildBlockElement(newBlock);
     if (refEl) refEl.after(fresh); else container.appendChild(fresh);
+    markListDirty(newBlock.type === "numbered");
     renumberMarkers();
     return newBlock;
   }
@@ -2276,7 +2814,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     pushUndo();
     pendingFiles.delete(id);
     blocks.splice(idx, 1);
-    blockEl(id)?.remove();
+    removeBlockDom(id);
     clearBlockSelection();
     if (!blocks.length) {
       const nb = { id: uid(), type: "paragraph", text: "" };
@@ -2287,20 +2825,22 @@ export function createEditor({ root, container, callbacks = {} }) {
       const neighbor = blocks[Math.min(idx, blocks.length - 1)];
       if (neighbor) focusBlock(neighbor.id, TEXT_TYPES.has(neighbor.type) ? "end" : 0);
     }
+    markListDirty();
     renumberMarkers();
     notifyChange({ immediate: true });
   }
 
   function convertBlock(block, newType) {
-    pushUndo();
+    pushUndo({ activeId: block.id });
     const wasCode = block.type === "code";
     const plain = wasCode ? String(block.code || "") : stripInline(block.text || "");
     const priorText = wasCode ? plain : String(block.text || "");
     if (newType === "code") {
       block.code = block.type === "code" ? block.code : plain;
       block.type = "code"; block.text = "";
+      invalidateBlockStats(block);
       rerenderBlock(block.id);
-      blockEl(block.id)?.querySelector(".code-input")?.focus();
+      focusCodeInput(blockEl(block.id));
     } else if (newType === "details") {
       const lines = priorText.split("\n");
       block.type = "details";
@@ -2315,10 +2855,12 @@ export function createEditor({ root, container, callbacks = {} }) {
       block.singleLine = false;
       block.blankAfterSummary = true;
       block.blankBeforeClose = true;
+      invalidateBlockStats(block);
       rerenderBlock(block.id);
       blockEl(block.id)?.querySelector(".details-summary-input")?.focus();
     } else if (newType === "hr") {
       block.type = "hr";
+      invalidateBlockStats(block);
       rerenderBlock(block.id);
       const nb = { id: uid(), type: "paragraph", text: "" };
       insertBlockAfter(block.id, nb);
@@ -2329,9 +2871,12 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (newType === "todo" && block.checked == null) block.checked = false;
       if (newType === "callout" && !block.calloutType) block.calloutType = "info";
       block.text = priorText;
+      invalidateBlockStats(block);
+      if (newType === "numbered") markListDirty(true);
       rerenderBlock(block.id);
       focusBlock(block.id, "end");
     }
+    markListDirty(newType === "numbered");
     renumberMarkers();
     notifyChange({ immediate: true });
   }
@@ -2351,12 +2896,15 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (!beforeRaw.trim() && !afterRaw.trim() && ["bullet", "numbered", "todo", "quote", "callout", "heading"].includes(block.type)) {
       block.type = "paragraph"; block.level = undefined;
       block.text = "";
+      invalidateBlockStats(block);
+      markListDirty();
       rerenderBlock(block.id);
       focusBlock(block.id, 0);
       notifyChange({ immediate: true });
       return;
     }
     block.text = beforeRaw;
+    invalidateBlockStats(block);
     const newType = (block.type === "heading" || block.type === "callout") ? "paragraph" : block.type;
     const nb = { id: uid(), type: newType, text: afterRaw, checked: false };
     if (newType === "todo") nb.checked = false;
@@ -2375,7 +2923,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     const wrap = blockEl(id);
     if (!wrap) return;
     wrap.scrollIntoView({ block: "nearest", behavior: "auto" });
-    if (b.type === "code") { wrap.querySelector(".code-input")?.focus(); return; }
+    if (b.type === "code") { focusCodeInput(wrap); return; }
     if (b.type === "details") {
       const target = b.isEditing
         ? wrap.querySelector(".details-summary-input")
@@ -2396,9 +2944,11 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (isEmpty && block.type !== "paragraph") {
       pushUndo();
       block.type = "paragraph"; block.text = "";
+      invalidateBlockStats(block);
+      markListDirty();
       rerenderBlock(block.id);
       focusBlock(block.id, 0);
-      notifyChange({ immediate: true });
+      notifyChange();
       return true;
     }
     if (idx <= 0) return false;
@@ -2407,20 +2957,23 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (block.type !== "paragraph") {
         pushUndo();
         block.type = "paragraph";
+        invalidateBlockStats(block);
+        markListDirty();
         rerenderBlock(block.id);
         focusBlock(block.id, 0);
-        notifyChange({ immediate: true });
+        notifyChange();
         return true;
       }
       if (isEmpty && blocks.length > 1) {
         // Boş paragrafta Backspace: üstteki kartı/bloğu değil, bu boş paragrafı sil!
         pushUndo();
         blocks.splice(idx, 1);
-        blockEl(block.id)?.remove();
+        removeBlockDom(block.id);
         const nextFocus = blocks[Math.min(idx, blocks.length - 1)] || blocks[idx - 1];
         if (nextFocus) focusBlock(nextFocus.id, TEXT_TYPES.has(nextFocus.type) ? 0 : "end");
+        markListDirty();
         renumberMarkers();
-        notifyChange({ immediate: true });
+        notifyChange();
         return true;
       }
       return false;
@@ -2430,11 +2983,13 @@ export function createEditor({ root, container, callbacks = {} }) {
     syncTextBlock(block);
     const prevPlainLen = editableOf(prev.id)?.textContent.length ?? stripInline(prev.text || "").length;
     prev.text = String(prev.text || "") + String(block.text || "");
+    invalidateBlockStats(prev);
     blocks.splice(idx, 1);
-    blockEl(block.id)?.remove();
+    removeBlockDom(block.id);
+    markListDirty();
     rerenderBlock(prev.id);
     focusBlock(prev.id, prevPlainLen);
-    notifyChange({ immediate: true });
+    notifyChange();
     return true;
   }
 
@@ -2492,6 +3047,7 @@ export function createEditor({ root, container, callbacks = {} }) {
   function insertYoutube(url, afterId) {
     const videoId = parseYouTubeId(url);
     if (!videoId) return false;
+    pushUndo();
     const idx = afterId ? blocks.findIndex((b) => b.id === afterId) : -1;
     const active = idx === -1 ? null : blocks[idx];
     if (active && TEXT_TYPES.has(active.type) && !String(active.text || "").trim()) {
@@ -2516,6 +3072,7 @@ export function createEditor({ root, container, callbacks = {} }) {
   function insertLinkPreview(url, afterId) {
     const safeUrl = httpUrl(url);
     if (!safeUrl) return false;
+    pushUndo();
     const idx = afterId ? blocks.findIndex((b) => b.id === afterId) : -1;
     const active = idx === -1 ? null : blocks[idx];
     const preview = {
@@ -2577,6 +3134,7 @@ export function createEditor({ root, container, callbacks = {} }) {
   function insertFiles(files, afterId = null) {
     const list = [...(files || [])];
     if (!list.length) return;
+    pushUndo();
     let insertAfter = afterId || activeId;
     for (const file of list) {
       const isImg = isImageName(file.name) || file.type.startsWith("image/");
@@ -2672,7 +3230,8 @@ export function createEditor({ root, container, callbacks = {} }) {
   // ------------------------------------------------------------- olaylar
 
   function handleTextInput(block, elRoot, { immediate = false } = {}) {
-    pushUndo({ fromTyping: true });
+    pushUndo({ fromTyping: true, activeId: block.id });
+    markBlockDirty(block.id, block);
     syncTextBlock(block);
     syncEmptyClass(elRoot);
     notifyChange({ immediate });
@@ -2697,15 +3256,45 @@ export function createEditor({ root, container, callbacks = {} }) {
     tryAutoformat(block, elRoot);
   }
 
+  container.addEventListener("compositionend", (e) => {
+    const blockWrap = e.target.closest?.(".block");
+    if (!blockWrap) return;
+    const block = byId(blockWrap.dataset.id);
+    if (!block) return;
+    markBlockDirty(block.id, block);
+  });
+
   container.addEventListener("input", (e) => {
     const blockWrap = e.target.closest(".block");
     if (!blockWrap) return;
-    if (e.target.closest?.(".db-block, .md-table-block")) return;
+    if (e.target.closest?.(".md-table-block")) return;
+    if (e.target.closest?.(".db-block")) {
+      if (e.target.matches?.("input, textarea, select") && !e.target.classList.contains("db-search-input")) {
+        const dbBlock = byId(blockWrap.dataset.id);
+        if (dbBlock) invalidateBlockStats(dbBlock);
+        notifyChange();
+      }
+      return;
+    }
     const block = byId(blockWrap.dataset.id);
     if (!block) return;
+    if (e.target.classList.contains("callout-title-input")) {
+      pushUndo({ fromTyping: true, activeId: block.id });
+      block.title = e.target.value;
+      markBlockDirty(block.id, block);
+      const badge = blockWrap.querySelector(".callout-badge");
+      if (badge) {
+        const tone = calloutToneOf(block.calloutType);
+        const meta = CALLOUT_INFO[String(block.calloutType || "info").toLowerCase()] || CALLOUT_INFO[tone] || CALLOUT_INFO.info;
+        badge.title = `${block.title.trim() || meta.label} — türü değiştirmek için tıklayın`;
+      }
+      notifyChange();
+      return;
+    }
     if (e.target.classList.contains("code-input")) {
-      pushUndo({ fromTyping: true });
+      pushUndo({ fromTyping: true, activeId: block.id });
       block.code = e.target.value;
+      markBlockDirty(block.id, block);
       autoResizeCode(e.target);
       notifyChange();
       return;
@@ -2714,26 +3303,28 @@ export function createEditor({ root, container, callbacks = {} }) {
       // Yalnızca dil belirtecini güncelle; info string'deki title gibi
       // diğer nitelikler serileştirmede korunur.
       block.lang = e.target.value.trim();
+      markBlockDirty(block.id, block);
       notifyChange();
       return;
     }
     if (e.target.classList.contains("details-summary-input")) {
-      pushUndo({ fromTyping: true });
+      pushUndo({ fromTyping: true, activeId: block.id });
       block.summary = e.target.value;
       block.hasSummary = true;
+      markBlockDirty(block.id, block);
       notifyChange();
       return;
     }
     if (e.target.classList.contains("details-body-input")) {
-      pushUndo({ fromTyping: true });
+      pushUndo({ fromTyping: true, activeId: block.id });
       block.text = e.target.value;
+      markBlockDirty(block.id, block);
       autoResizeCode(e.target);
       notifyChange();
       return;
     }
     if (e.target.classList.contains("block-editable")) {
-      const isDelete = typeof e.inputType === "string" && e.inputType.startsWith("delete");
-      handleTextInput(block, e.target, { immediate: isDelete });
+      handleTextInput(block, e.target);
     }
   });
 
@@ -2748,7 +3339,8 @@ export function createEditor({ root, container, callbacks = {} }) {
     const prevText = block.text;
     syncTextBlock(block);
     if (block.text !== prevText) {
-      notifyChange({ immediate: true });
+      markBlockDirty(block.id, block);
+      notifyChange();
     }
   });
 
@@ -2773,9 +3365,13 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (mod && !e.altKey && (container.contains(document.activeElement) || selectedIds.size > 0)) {
       const k = e.key.toLowerCase();
       if (k === "z" && !e.shiftKey) {
-        if (undo()) { e.preventDefault(); return; }
+        e.preventDefault();
+        undo();
+        return;
       } else if ((k === "z" && e.shiftKey) || k === "y") {
-        if (redo()) { e.preventDefault(); return; }
+        e.preventDefault();
+        redo();
+        return;
       }
     }
 
@@ -2905,7 +3501,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
       if (!selectedIds.has(blocks[i].id)) continue;
       pendingFiles.delete(blocks[i].id);
-      blockEl(blocks[i].id)?.remove();
+      removeBlockDom(blocks[i].id);
       blocks.splice(i, 1);
     }
     clearBlockSelection({ clearDomSelection: true });
@@ -2918,6 +3514,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       else container.prepend(node);
       cursor = node;
     }
+    markListDirty(replacement.some((b) => b.type === "numbered"));
     renumberMarkers();
     const lastNew = replacement[replacement.length - 1];
     focusBlock(lastNew.id, TEXT_TYPES.has(lastNew.type) ? "end" : 0);
@@ -2978,10 +3575,11 @@ export function createEditor({ root, container, callbacks = {} }) {
         notifyChange({ immediate: true });
       } else if (e.key === "Tab") {
         e.preventDefault();
-        pushUndo({ fromTyping: true });
+        pushUndo({ fromTyping: true, activeId: block.id });
         const ta = e.target;
         ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end");
         block.code = ta.value;
+        markBlockDirty(block.id, block);
         autoResizeCode(ta);
         notifyChange();
       }
@@ -2989,7 +3587,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     }
     if (e.target.classList.contains("code-lang") && e.key === "Enter") {
       e.preventDefault();
-      blockEl(block.id)?.querySelector(".code-input")?.focus();
+      focusCodeInput(blockEl(block.id));
       return;
     }
     if (e.target.classList.contains("details-summary-input")) {
@@ -3014,12 +3612,20 @@ export function createEditor({ root, container, callbacks = {} }) {
         notifyChange({ immediate: true });
       } else if (e.key === "Tab") {
         e.preventDefault();
-        pushUndo({ fromTyping: true });
+        pushUndo({ fromTyping: true, activeId: block.id });
         const ta = e.target;
         ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end");
         block.text = ta.value;
+        markBlockDirty(block.id, block);
         autoResizeCode(ta);
         notifyChange();
+      }
+      return;
+    }
+    if (e.target.classList.contains("callout-title-input")) {
+      if (e.key === "Enter" || e.key === "ArrowDown") {
+        e.preventDefault();
+        focusBlock(block.id, 0);
       }
       return;
     }
@@ -3075,7 +3681,8 @@ export function createEditor({ root, container, callbacks = {} }) {
         if (!cur) return;
         syncTextBlock(cur);
         if (cur.text !== beforeText) {
-          notifyChange({ immediate: true });
+          markBlockDirty(cur.id, cur);
+          notifyChange();
         }
       });
     }
@@ -3089,18 +3696,21 @@ export function createEditor({ root, container, callbacks = {} }) {
           syncTextBlock(block); syncTextBlock(next);
           const len = ed.textContent.length;
           block.text = String(block.text || "") + String(next.text || "");
+          invalidateBlockStats(block);
           blocks.splice(idx + 1, 1);
-          blockEl(next.id)?.remove();
+          removeBlockDom(next.id);
+          markListDirty();
           rerenderBlock(block.id, { keepCaretOffset: len });
           renumberMarkers();
-          notifyChange({ immediate: true });
+          notifyChange();
         } else if (!TEXT_TYPES.has(next.type) && next.type !== "code" && next.type !== "details" && next.type !== "table" && next.type !== "database") {
           pushUndo();
           pendingFiles.delete(next.id);
           blocks.splice(idx + 1, 1);
-          blockEl(next.id)?.remove();
+          removeBlockDom(next.id);
+          markListDirty();
           renumberMarkers();
-          notifyChange({ immediate: true });
+          notifyChange();
         }
       }
       return;
@@ -3120,15 +3730,16 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (e.key === "Tab") {
       e.preventDefault();
       if (LIST_TYPES.has(block.type)) {
-        pushUndo();
+        pushUndo({ activeId: block.id });
         syncTextBlock(block);
         block.indent = Math.max(0, (block.indent || 0) + (e.shiftKey ? -2 : 2));
         rerenderBlock(block.id, { keepCaretOffset: off });
         notifyChange({ immediate: true });
         return;
       }
-      pushUndo({ fromTyping: true });
+      pushUndo({ fromTyping: true, activeId: block.id });
       document.execCommand("insertText", false, "  ");
+      markBlockDirty(block.id, block);
       syncTextBlock(block);
       notifyChange();
     }
@@ -3202,7 +3813,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     const chip = e.target.closest("[data-wiki]");
     if (chip) {
       e.preventDefault();
-      callbacks.onWikiClick?.(chip.dataset.title, chip.dataset.heading || "");
+      callbacks.onWikiClick?.(chip.dataset.title, chip.dataset.heading || "", { altKey: e.altKey });
       return;
     }
     const embed = e.target.closest("[data-embed]");
@@ -3213,12 +3824,16 @@ export function createEditor({ root, container, callbacks = {} }) {
     }
     const link = e.target.closest("a.inline-link");
     if (link) {
+      const href = link.getAttribute("href") || "";
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const href = link.getAttribute("href") || "";
         if (isSafeUrl(href)) window.open(href, "_blank", "noopener,noreferrer");
+        return;
       }
-      // Düz tık: contentEditable içinde caret konumlandırmaya bırak (sayfada gezinme yok).
+      if (isFeat("youtubeMini") && href && isSafeUrl(href) && parseYouTubeId(href) && parseYouTubeTime(href) > 0 && callbacks.onOpenYouTubeTimestamp?.(href) === true) {
+        e.preventDefault();
+      }
+      // Düz tık (zaman damgası değilse): contentEditable içinde caret konumlandırmaya bırak (sayfada gezinme yok).
       return;
     }
     const actionEl = e.target.closest("[data-action]");
@@ -3231,15 +3846,16 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (!block) return;
     const action = actionEl.dataset.action;
     if (action === "toggle-todo") {
-      pushUndo();
+      pushUndo({ activeId: block.id });
       block.checked = !block.checked;
+      invalidateBlockStats(block);
       actionEl.setAttribute("aria-checked", block.checked ? "true" : "false");
       actionEl.textContent = "";
       if (block.checked) actionEl.appendChild(icon("check", 13));
       editableOf(block.id)?.classList.toggle("is-done", block.checked);
       notifyChange({ immediate: true });
     } else if (action === "cycle-callout") {
-      pushUndo();
+      pushUndo({ activeId: block.id });
       const curTone = calloutToneOf(block.calloutType);
       const nextTone = CALLOUT_ORDER[(CALLOUT_ORDER.indexOf(curTone) + 1) % CALLOUT_ORDER.length];
       block.calloutType = nextTone;
@@ -3252,7 +3868,14 @@ export function createEditor({ root, container, callbacks = {} }) {
         box.dataset.open = block.isOpen ? "true" : "false";
         actionEl.setAttribute("aria-expanded", block.isOpen ? "true" : "false");
         const content = box.querySelector(":scope > .details-content");
-        if (content) content.hidden = !block.isOpen;
+        if (content) {
+          if (block.isOpen && content.dataset.rendered !== "1") {
+            content.textContent = "";
+            content.appendChild(renderDetailsContent(block.text || "", 0));
+            content.dataset.rendered = "1";
+          }
+          content.hidden = !block.isOpen;
+        }
       }
     } else if (action === "toggle-nested-details") {
       const box = actionEl.closest(".details-box");
@@ -3261,7 +3884,18 @@ export function createEditor({ root, container, callbacks = {} }) {
         box.dataset.open = nextOpen ? "true" : "false";
         actionEl.setAttribute("aria-expanded", nextOpen ? "true" : "false");
         const content = box.querySelector(":scope > .details-content");
-        if (content) content.hidden = !nextOpen;
+        if (content) {
+          if (nextOpen && content.dataset.rendered !== "1") {
+            const pending = nestedDetailsTextMap.get(content);
+            if (pending) {
+              content.textContent = "";
+              content.appendChild(renderDetailsContent(pending.text, pending.depth));
+              nestedDetailsTextMap.delete(content);
+            }
+            content.dataset.rendered = "1";
+          }
+          content.hidden = !nextOpen;
+        }
       }
     } else if (action === "edit-details") {
       block.isEditing = true;
@@ -3304,7 +3938,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (file) uploadBlock(block, file);
       else callbacks.onMessage?.("Dosya yeniden yüklenemiyor; dosyayı tekrar bırakın.", "error");
     } else if (action === "copy-code") {
-      const codeText = String(block.code || "");
+      const codeText = blockWrap?.querySelector(".code-input")?.value ?? String(block.code || "");
       navigator.clipboard?.writeText(codeText).then(() => {
         actionEl.textContent = "Kopyalandı";
         actionEl.classList.add("is-copied");
@@ -3512,6 +4146,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     if (last && last.type === "paragraph" && !String(last.text || "").trim()) {
       focusBlock(last.id, 0);
     } else {
+      pushUndo();
       const nb = { id: uid(), type: "paragraph", text: "" };
       insertBlockAfter(last?.id || null, nb);
       focusBlock(nb.id, 0);
@@ -3582,14 +4217,15 @@ export function createEditor({ root, container, callbacks = {} }) {
         const old = blockEl(block.id);
         let last = old;
         freshEls.forEach((n) => { if (last) last.after(n); else container.appendChild(n); last = n; });
-        old?.remove();
+        removeBlockDom(block.id);
+        markListDirty(parsed.some((b) => b.type === "numbered"));
         renumberMarkers();
         focusBlock(parsed[parsed.length - 1].id, "end");
         notifyChange({ immediate: true });
         return;
       }
     }
-    pushUndo({ fromTyping: true });
+    pushUndo({ fromTyping: true, activeId: block.id });
     if (!document.execCommand("insertText", false, text)) {
       const sel = window.getSelection();
       if (sel.rangeCount) {
@@ -3659,17 +4295,156 @@ export function createEditor({ root, container, callbacks = {} }) {
 
   // ------------------------------------------------------------- genel API
 
+  function getSelectedOrActiveText() {
+    const sel = window.getSelection();
+    let selectedText = "";
+    let blockId = activeId;
+    if (sel && sel.rangeCount && !sel.isCollapsed) {
+      const range = sel.getRangeAt(0);
+      const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const wrap = startEl?.closest?.(".block");
+      if (wrap && container.contains(wrap)) {
+        selectedText = sel.toString().trim();
+        blockId = wrap.dataset.id || blockId;
+      }
+    }
+    const activeEl = document.activeElement;
+    if (!selectedText && activeEl && (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT") && container.contains(activeEl)) {
+      const s = activeEl.selectionStart;
+      const en = activeEl.selectionEnd;
+      if (typeof s === "number" && typeof en === "number" && en > s) {
+        selectedText = activeEl.value.slice(s, en).trim();
+      }
+      const wrap = activeEl.closest?.(".block");
+      if (wrap?.dataset?.id) blockId = wrap.dataset.id;
+    }
+    const blk = blockId ? byId(blockId) : null;
+    let fullLine = "";
+    if (blk) {
+      if (blk.type === "code") {
+        fullLine = (blockEl(blk.id)?.querySelector(".code-input")?.value ?? String(blk.code || "")).trim();
+      } else if (blk.type === "details") {
+        fullLine = stripInline(blk.summary || blk.text || "").trim();
+      } else if (blk.type === "table") {
+        fullLine = (blk.rows?.[0] || blk.headers || []).filter(Boolean).join(" — ").trim();
+      } else {
+        if (TEXT_TYPES.has(blk.type)) syncTextBlock(blk);
+        fullLine = stripInline(blk.text || "").trim();
+      }
+    }
+    return { selectedText, fullLine, blockId: blockId || null };
+  }
+
+  function insertTextAtCaret(text) {
+    const value = String(text ?? "");
+    if (!value) return null;
+    pushUndo({ activeId });
+    const cur = activeId ? byId(activeId) : null;
+    if (cur && TEXT_TYPES.has(cur.type)) {
+      const ed = editableOf(cur.id);
+      if (ed) {
+        syncTextBlock(cur);
+        const sel = window.getSelection();
+        const hasCaretInEd = Boolean(sel && sel.rangeCount && ed.contains(sel.getRangeAt(0).startContainer));
+        if (hasCaretInEd) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const tn = document.createTextNode(value);
+          range.insertNode(tn);
+          range.setStartAfter(tn);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          syncTextBlock(cur);
+          const nextOff = plainOffsetIn(ed) ?? stripInline(cur.text || "").length;
+          markBlockDirty(cur.id, cur);
+          rerenderBlock(cur.id, { keepCaretOffset: nextOff });
+          focusBlock(cur.id, nextOff);
+        } else {
+          cur.text = String(cur.text || "") + value;
+          invalidateBlockStats(cur);
+          markBlockDirty(cur.id, cur);
+          rerenderBlock(cur.id);
+          focusBlock(cur.id, "end");
+        }
+        notifyChange({ immediate: true });
+        return cur;
+      }
+    }
+    const nb = { id: uid(), type: "paragraph", text: value };
+    insertBlockAfter(activeId || blocks[blocks.length - 1]?.id || null, nb);
+    markBlockDirty(nb.id, nb);
+    focusBlock(nb.id, "end");
+    notifyChange({ immediate: true });
+    return nb;
+  }
+
+  function toggleAllDetails(open) {
+    const wantOpen = Boolean(open);
+    let total = 0;
+    let openCount = 0;
+    for (const b of blocks) {
+      if (b.type !== "details") continue;
+      total += 1;
+      b.isOpen = wantOpen;
+      if (wantOpen) openCount += 1;
+      const box = blockEl(b.id)?.querySelector(".details-box");
+      if (!box || b.isEditing) continue;
+      box.dataset.open = wantOpen ? "true" : "false";
+      const toggle = box.querySelector(":scope > .details-head > .details-toggle");
+      toggle?.setAttribute("aria-expanded", wantOpen ? "true" : "false");
+      const content = box.querySelector(":scope > .details-content");
+      if (content) {
+        if (wantOpen && content.dataset.rendered !== "1") {
+          content.textContent = "";
+          content.appendChild(renderDetailsContent(b.text || "", 0));
+          content.dataset.rendered = "1";
+        }
+        content.hidden = !wantOpen;
+      }
+    }
+    return { total, open: openCount };
+  }
+
+  function getWorksheetInfo() {
+    let detailsCount = 0;
+    let openDetails = 0;
+    for (const b of blocks) {
+      if (b.type === "details") {
+        detailsCount += 1;
+        if (b.isOpen) openDetails += 1;
+      }
+    }
+    return {
+      detailsCount,
+      allDetailsOpen: detailsCount > 0 && openDetails === detailsCount,
+      headings: blocks
+        .filter((b) => b.type === "heading")
+        .map((b) => ({ id: b.id, level: b.level || 1, text: stripInline(b.text || "") })),
+    };
+  }
+
+  function getActiveAudioEl() {
+    if (lastActiveAudioEl && document.contains(lastActiveAudioEl)) return lastActiveAudioEl;
+    return container.querySelector("audio.audio-player");
+  }
+
   return {
     setBlocks(newBlocks, { focus = false } = {}) {
       noteGen += 1;
+      lastActiveAudioEl = null;
       closePopup(false);
       hideFormatBar();
       clearBlockSelection();
+      pendingFiles.clear();
+      pendingResizeTas.clear();
       undoStack = [];
       redoStack = [];
       undoTypingPending = false;
+      undoTypingBlockId = null;
       clearTimeout(undoTypingTimer);
       blocks = newBlocks && newBlocks.length ? newBlocks : [{ id: uid(), type: "paragraph", text: "" }];
+      for (const b of blocks) invalidateBlockStats(b);
       wikiCache = [];
       renderAll();
       if (blocks[0]) activeId = blocks[0].id;
@@ -3687,32 +4462,10 @@ export function createEditor({ root, container, callbacks = {} }) {
     getWordCount() {
       let n = 0;
       for (const b of blocks) {
-        if (b.type === "table") {
-          const all = [...(b.headers || []), ...(b.rows || []).flat()].join(" ");
-          const words = stripInline(all).match(/\S+/g);
-          if (words) n += words.length;
-          continue;
+        if (typeof b._wordCount !== "number") {
+          b._wordCount = computeBlockWordCount(b);
         }
-        if (b.type === "database") {
-          const d = b.data || {};
-          const parts = [d.title || ""];
-          for (const row of d.rows || []) {
-            if (row.notes) parts.push(row.notes);
-            for (const val of Object.values(row.values || {})) {
-              if (typeof val === "string") parts.push(val);
-            }
-          }
-          const words = stripInline(parts.join(" ")).match(/\S+/g);
-          if (words) n += words.length;
-          continue;
-        }
-        const t = b.type === "code"
-          ? String(b.code || "")
-          : b.type === "details"
-            ? [b.summary, b.text].filter(Boolean).join(" ")
-            : String(b.text || "");
-        const words = stripInline(t).match(/\S+/g);
-        if (words) n += words.length;
+        n += b._wordCount;
       }
       return n;
     },
@@ -3724,17 +4477,15 @@ export function createEditor({ root, container, callbacks = {} }) {
     getTodoStats() {
       let total = 0;
       let done = 0;
-      const walkTodos = (list) => {
-        for (const b of list || []) {
-          if (b.type === "todo") {
-            total += 1;
-            if (b.checked) done += 1;
-          } else if (b.type === "details" && b.text) {
-            walkTodos(parseBlocks(b.text));
-          }
+      for (const b of blocks) {
+        if (typeof b._todoTotal !== "number" || typeof b._todoDone !== "number") {
+          const st = computeBlockTodoStats(b);
+          b._todoTotal = st.total;
+          b._todoDone = st.done;
         }
-      };
-      walkTodos(blocks);
+        total += b._todoTotal;
+        done += b._todoDone;
+      }
       return { total, done };
     },
     focusBlock,
@@ -3846,6 +4597,22 @@ export function createEditor({ root, container, callbacks = {} }) {
     },
     insertYoutubeUrl(url) {
       return insertYoutube(url, activeId);
+    },
+    getSelectedOrActiveText,
+    insertTextAtCaret,
+    toggleAllDetails,
+    getWorksheetInfo,
+    getActiveAudioEl,
+    refreshForFeatures() {
+      syncAll({ forceAll: true });
+      closePopup(false);
+      hideFormatBar();
+      const prevActive = activeId;
+      renderAll();
+      if (prevActive && byId(prevActive)) {
+        activeId = prevActive;
+        markActive();
+      }
     },
     undo,
     redo,

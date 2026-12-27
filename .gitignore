@@ -11,6 +11,9 @@ vaults/
 # Makineye özel Linux masaüstü başlatıcıları
 *.desktop
 
+# Yerel geliştirme takip notları
+PROGRESS.md
+
 # Ortam, bağımlılık ve geçici dosyalar
 .env
 .env.*
