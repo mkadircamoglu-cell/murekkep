@@ -21,7 +21,7 @@ alanıdır.
 | Ortak Çekirdek | `public/markdown-shared.js` | Backend ve frontend ortak `foldTr` (NFD `\u0307` temizliği), `foldWikiTr` (`I`/`İ` ayrımı), `stripCR`, `locateFrontmatter`, `isFenceLine`/`isFenceClosingLine` |
 | Ana Kabuk & Editörler | `public/index.html`, `public/theme-boot.js`, `public/style.css`, `public/app.js`, `public/editor.js`, `public/markdown.js`, `public/database.js`, `public/canvas.js`, `public/drawing.js`, `public/audio.js`, `public/pets.js` | 9 tema + özel arka plan, yerel `WOFF2` fontlar (`public/fonts/`), blok editörü, `murekkep-db`, JSON Canvas v1.0 & Graph View, Excalidraw & not üstü mürekkep, ses kayıt, piksel dostlar |
 | ES Modül Alt Sistemleri | `public/modules/{api,features,toast,a11y,study-lab,math-highlight,youtube-player,workspace-panels}.js` | API/çakışma yönetimi, modül aç/kapat & hazır profiller (`Ctrl+,`), bildirimler, Focus Trap/ARIA, Kokoro/FSRS-6/Chorusing/Dikte/Çalışma şeridi, MathML & kod vurgulama, mini YouTube oynatıcı, Aktivite/Görevler/Denetçi/Geçmiş/Split-Pane/Hover önizleme |
-| Araçlar & Testler | `scripts/{archive.mjs,launch-murekkep.sh,stop-murekkep.sh,run-server.sh}`, `test-api.mjs`, `public/markdown.test.mjs`, `test-modules.mjs` | Atomik yedekleme (`N=5` kod rotasyonu + `--code-only`), güvenli başlatma/durdurma, `npm test` (API + Markdown + Modules) |
+| Araçlar & Testler | `scripts/{backup.mjs,launch-murekkep.sh,stop-murekkep.sh,run-server.sh}`, `test-api.mjs`, `public/markdown.test.mjs`, `test-modules.mjs` | Çift repolu GitHub yedekleme (private kasa + test kapılı public kod), güvenli başlatma/durdurma, `npm test` (API + Markdown + Modules) |
 
 ## Veri Yapısı ve Obsidian Uyumluluğu
 

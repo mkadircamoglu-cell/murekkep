@@ -366,6 +366,9 @@ kbd {
 :root.has-custom-bg .canvas-workspace {
   background: transparent;
 }
+:root.has-custom-bg .zincir-workspace {
+  background: color-mix(in srgb, var(--paper) var(--bg-veil, 65%), transparent);
+}
 :root.has-custom-bg .canvas-toolbar {
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   backdrop-filter: blur(12px);
@@ -2118,6 +2121,10 @@ kbd {
   animation: audio-pulse 1s ease-in-out infinite;
 }
 .audio-status-dot[data-state="paused"] { background: var(--warning); }
+.audio-status-dot[data-state="saving"] {
+  background: var(--accent);
+  animation: audio-pulse 1s ease-in-out infinite;
+}
 .audio-status-dot[data-state="review"] { background: var(--success); }
 .audio-timer {
   font-size: 18px; font-weight: 600; color: var(--ink);
@@ -2139,6 +2146,15 @@ kbd {
   transition: transform 70ms linear;
 }
 .audio-panel[data-mode="recording"] .audio-viz-bar { background: var(--danger); opacity: .9; }
+
+.audio-replace-hint {
+  margin: 0; padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--ink-2); font-size: 12px; line-height: 1.45;
+}
+.audio-replace-hint[hidden] { display: none; }
 
 .audio-error-box {
   margin: 0; padding: 8px 10px;
@@ -3513,6 +3529,81 @@ kbd {
   flex-direction: column;
   position: relative;
   background: var(--paper);
+}
+
+.zincir-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--paper);
+}
+:root.has-custom-bg .zincir-workspace {
+  background: transparent;
+}
+.zincir-workspace[hidden] {
+  display: none !important;
+}
+.zincir-embed-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: transparent;
+  color-scheme: inherit;
+}
+.zincir-sidebar-box {
+  margin: 0 4px 10px;
+}
+.zincir-sidebar-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.zincir-sidebar-item:hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.zincir-sidebar-item.is-active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--ink);
+  font-weight: 600;
+}
+.zincir-sidebar-item svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.zincir-sidebar-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zincir-sidebar-badge {
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.quick-tool-btn.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .canvas-toolbar {
   display: flex;

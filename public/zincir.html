@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Zinciri Kırma 2027 — Mürekkep</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/zincir.css?v=6" />
+</head>
+<body class="theme-dark">
+  <div class="zk-app" id="zk-app">
+    <!-- Custom Wallpaper Background Layer + Dim Veil -->
+    <div class="zk-bg-image" id="zk-bg-image" hidden></div>
+    <div class="zk-bg-veil" id="zk-bg-veil" hidden></div>
+
+    <!-- Slim Top Utility Bar -->
+    <header class="zk-topbar">
+      <div class="zk-topbar-left zk-embed-hide">
+        <a href="/" class="zk-btn zk-btn-ghost" title="Mürekkep ana ekrana dön">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          <span>Mürekkep</span>
+        </a>
+      </div>
+
+      <div class="zk-topbar-center">
+        <div class="zk-stat" title="En az 4 gün tamamlanan hafta sayısı">
+          <span class="zk-stat-label">Güneş Doğan</span>
+          <strong class="zk-stat-val" id="stat-weeks">0 / 52</strong>
+        </div>
+        <div class="zk-stat" title="İşaretlenen toplam gün sayısı">
+          <span class="zk-stat-label">Toplam Gün</span>
+          <strong class="zk-stat-val" id="stat-days">0 / 364</strong>
+        </div>
+        <div class="zk-stat" title="Art arda tamamlanan en uzun hafta zinciri">
+          <span class="zk-stat-label">En Uzun Zincir</span>
+          <strong class="zk-stat-val" id="stat-streak">0 hafta</strong>
+        </div>
+      </div>
+
+      <div class="zk-topbar-right">
+        <button type="button" class="zk-btn zk-btn-subtle" id="btn-appearance" title="Tema, arka plan rengi ve özel görsel ayarları">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+          <span>Görünüm</span>
+        </button>
+        <button type="button" class="zk-btn zk-btn-subtle" id="btn-today" title="Bugüne / ilk aktif haftaya odaklan">Bugün</button>
+        <span class="zk-save-pill" id="save-status" aria-live="polite">Yükleniyor…</span>
+      </div>
+    </header>
+
+    <!-- Full-Bleed Edge-to-Edge Poster Stage -->
+    <main class="zk-stage-wrap" id="zk-stage-wrap">
+      <div class="zk-canvas-full" id="zk-paper" data-layout="sonsuzluk">
+        <div class="zk-svg-host" id="zk-svg-host" aria-label="Zinciri Kırma 2027 etkileşimli takvimi"></div>
+      </div>
+    </main>
+
+    <!-- Bottom Interactive Legend & Selected Day Bar -->
+    <footer class="zk-bottombar">
+      <div class="zk-tone-legend" aria-label="4 farklı sarı tamamlama tonu">
+        <span class="zk-tone-title">4 Ton Sarı:</span>
+        <span class="zk-tone-chip" title="4 çizgi tamamlandı — Daire doldu (En koyu sarı)">
+          <i class="zk-swatch s1"></i><span>4 gün <em>(En koyu)</em></span>
+        </span>
+        <span class="zk-tone-chip" title="4 çizgi + 1 güneş ışığı (1 tık daha açık)">
+          <i class="zk-swatch s2"></i><span>5 gün <em>(+1 ışın)</em></span>
+        </span>
+        <span class="zk-tone-chip" title="4 çizgi + 2 güneş ışığı (1 tık daha açık)">
+          <i class="zk-swatch s3"></i><span>6 gün <em>(+2 ışın)</em></span>
+        </span>
+        <span class="zk-tone-chip" title="4 çizgi + 3 güneş ışığı (En açık parlak sarı)">
+          <i class="zk-swatch s4"></i><span>7 gün <em>(+3 ışın · En açık)</em></span>
+        </span>
+      </div>
+
+      <div class="zk-daybar" id="zk-daybar">
+        <div class="zk-daybar-info">
+          <span class="zk-daybar-badge" id="daybar-week">H01</span>
+          <strong class="zk-daybar-date" id="daybar-date">Bir çizgiye tıkla</strong>
+          <span class="zk-daybar-sub" id="daybar-sub">Sol tık: tamamla · Sağ tık: hızlı günlük</span>
+        </div>
+        <div class="zk-daybar-actions" id="daybar-actions" hidden>
+          <button type="button" class="zk-btn zk-btn-toggle" id="daybar-toggle-btn">Tamamla</button>
+          <button type="button" class="zk-btn zk-btn-primary" id="daybar-journal-btn">Günlüğü Aç</button>
+          <a href="/" class="zk-btn zk-btn-ghost zk-embed-hide" id="daybar-murekkep-link" target="_self" title="Mürekkep tam ekranda aç">Mürekkep’te Aç ↗</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Appearance & Background Customizer Popover -->
+  <div class="zk-theme-popover" id="zk-theme-popover" hidden role="dialog" aria-label="Görünüm ve arka plan ayarları">
+    <div class="zk-pop-head">
+      <strong>Görünüm &amp; Arka Plan</strong>
+      <button type="button" class="zk-icon-close" id="theme-pop-close" aria-label="Kapat">×</button>
+    </div>
+
+    <div class="zk-setting-group">
+      <div class="zk-setting-label">Hazır Tema</div>
+      <div class="zk-preset-grid" id="zk-preset-grid">
+        <button type="button" class="zk-preset-btn" data-preset="murekkep">
+          <i class="zk-p-dot" style="background: linear-gradient(135deg, #101b16 50%, #37c88d 50%);"></i>
+          <span>Mürekkep</span>
+        </button>
+        <button type="button" class="zk-preset-btn" data-preset="abanoz">
+          <i class="zk-p-dot" style="background: #080708;"></i>
+          <span>Abanoz</span>
+        </button>
+        <button type="button" class="zk-preset-btn" data-preset="kagit">
+          <i class="zk-p-dot" style="background: #ffffff;"></i>
+          <span>Kâğıt</span>
+        </button>
+        <button type="button" class="zk-preset-btn" data-preset="krem">
+          <i class="zk-p-dot" style="background: #f5efe4;"></i>
+          <span>Krem</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="zk-setting-group">
+      <div class="zk-setting-row">
+        <label class="zk-setting-label" for="input-custom-color">Özel Arka Plan Rengi</label>
+        <div class="zk-color-wrap">
+          <input type="color" id="input-custom-color" value="#0e1411" />
+          <span class="mono zk-color-hex" id="custom-color-hex">#0E1411</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="zk-setting-group">
+      <div class="zk-setting-label">Özel Arka Plan Görseli</div>
+      <div class="zk-bg-actions">
+        <button type="button" class="zk-btn zk-btn-subtle zk-btn-sm" id="btn-bg-upload">Görsel Seç</button>
+        <button type="button" class="zk-btn zk-btn-subtle zk-btn-sm" id="btn-bg-use" hidden>Görseli Kullan</button>
+        <button type="button" class="zk-btn zk-btn-ghost zk-btn-sm" id="btn-bg-clear" hidden>Kaldır</button>
+        <input type="file" id="input-bg-file" accept="image/png,image/jpeg,image/webp,image/avif" hidden />
+      </div>
+      <div class="zk-dim-row" id="zk-dim-row" hidden>
+        <label class="zk-setting-label" for="input-bg-dim">Karartma (<span id="bg-dim-val">45</span>%)</label>
+        <input type="range" id="input-bg-dim" min="0" max="85" step="5" value="45" />
+      </div>
+    </div>
+
+    <div class="zk-setting-group zk-setting-last">
+      <label class="zk-switch-row">
+        <input type="checkbox" id="input-show-legend" />
+        <span>Orijinal PDF alt lejandını göster</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Hover Floating Tooltip -->
+  <div class="zk-tooltip" id="zk-tooltip" hidden role="tooltip"></div>
+
+  <!-- Week 7-Day Popover (when clicking a circle center) -->
+  <div class="zk-popover" id="zk-week-popover" hidden role="dialog" aria-label="Hafta günleri">
+    <div class="zk-pop-head">
+      <div>
+        <strong id="pop-title">1. Hafta</strong>
+        <span id="pop-range" class="zk-pop-range">4 Oca – 10 Oca 2027</span>
+      </div>
+      <div class="zk-pop-head-right">
+        <span class="zk-pop-pill" id="pop-count">0/7</span>
+        <button type="button" class="zk-icon-close" id="pop-close" aria-label="Kapat">×</button>
+      </div>
+    </div>
+    <div class="zk-pop-days" id="pop-days"></div>
+  </div>
+
+  <!-- Live Mürekkep Daily Journal Slide-Over Drawer (Right-click quick view) -->
+  <div class="zk-drawer-backdrop" id="zk-drawer-backdrop" hidden></div>
+  <aside class="zk-drawer" id="zk-drawer" hidden aria-label="Günlük notu">
+    <div class="zk-drawer-head">
+      <div>
+        <div class="zk-drawer-kicker" id="drawer-kicker">H01 · 1. ÇİZGİ</div>
+        <h2 class="zk-drawer-title" id="drawer-title">4 Ocak 2027 Pazartesi</h2>
+      </div>
+      <button type="button" class="zk-icon-close" id="drawer-close" aria-label="Kapat">×</button>
+    </div>
+
+    <div class="zk-drawer-toolbar">
+      <label class="zk-check-pill">
+        <input type="checkbox" id="drawer-done-check" />
+        <span id="drawer-done-label">Bu gün tamamlandı</span>
+      </label>
+      <div class="zk-drawer-links">
+        <span class="zk-drawer-save" id="drawer-save-status"></span>
+        <a href="/" class="zk-btn zk-btn-subtle zk-btn-sm" id="drawer-open-full">Mürekkep’te Aç ↗</a>
+      </div>
+    </div>
+
+    <div class="zk-drawer-body">
+      <div class="zk-drawer-empty" id="drawer-empty" hidden>
+        <p class="zk-empty-title">Bu güne ait günlük notu henüz oluşturulmamış.</p>
+        <p class="zk-empty-path" id="drawer-empty-path">Günlük/2027-01-04.md</p>
+        <button type="button" class="zk-btn zk-btn-primary" id="drawer-create-btn">Günlüğü Oluştur ve Yaz</button>
+      </div>
+
+      <div class="zk-drawer-editor-wrap" id="drawer-editor-wrap" hidden>
+        <div class="zk-drawer-path-bar">
+          <span class="mono" id="drawer-note-path">Günlük/2027-01-04.md</span>
+          <button type="button" class="zk-btn zk-btn-primary zk-btn-sm" id="drawer-save-btn">Kaydet</button>
+        </div>
+        <textarea id="drawer-textarea" class="zk-drawer-textarea" spellcheck="false" placeholder="Bu gün neler yaptın?"></textarea>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/zincir.js?v=6" defer></script>
+</body>
+</html>

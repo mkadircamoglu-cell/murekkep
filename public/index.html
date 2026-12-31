@@ -135,6 +135,13 @@
 
       <nav class="tree-wrap" id="tree-wrap" aria-label="Not ağacı">
         <div id="journal-today-box" class="journal-today-box" hidden></div>
+        <div class="zincir-sidebar-box" id="zincir-sidebar-box">
+          <button type="button" class="zincir-sidebar-item" id="zincir-sidebar-btn" title="Zinciri Kırma 2027 etkileşimli takvimini aç">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/></svg>
+            <span class="zincir-sidebar-label">Zinciri Kırma 2027</span>
+            <span class="zincir-sidebar-badge mono" id="zincir-sidebar-badge">0/52</span>
+          </button>
+        </div>
         <div id="pinned-section" class="pinned-section" hidden></div>
         <div id="tree"></div>
         <div id="tree-root-drop" class="tree-root-drop mono" hidden>Kök dizine taşımak için buraya bırakın</div>
@@ -142,6 +149,9 @@
       </nav>
 
       <div class="sidebar-quick-tools" id="sidebar-quick-tools" aria-label="Çalışma alanı araçları">
+        <button type="button" class="icon-btn quick-tool-btn" id="zincir-open-btn" aria-label="Zinciri Kırma 2027" title="Zinciri Kırma 2027 (Etkileşimli Takvim)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/></svg>
+        </button>
         <button type="button" class="icon-btn quick-tool-btn" id="todos-open-btn" aria-label="Açık Görevler" title="Açık Görevler">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-check-circle"/></svg>
         </button>
@@ -449,6 +459,11 @@
           </div>
           <div class="canvas-hint mono">Çift tıkla: yeni kart · Kart kenar noktasından sürükle: ok çiz · Boş alanı sürükle: gez</div>
         </div>
+      </section>
+
+      <!-- Zinciri Kırma 2027 Yerleşik Çalışma Alanı -->
+      <section class="zincir-workspace" id="zincir-section" hidden aria-label="Zinciri Kırma 2027">
+        <iframe id="zincir-frame" class="zincir-embed-frame" title="Zinciri Kırma 2027"></iframe>
       </section>
     </div>
   </div>
@@ -929,6 +944,7 @@
         <div class="audio-viz" id="audio-viz" aria-hidden="true"></div>
       </div>
 
+      <p class="audio-replace-hint" id="audio-replace-hint" hidden role="status"></p>
       <p class="audio-error-box" id="audio-error-box" hidden role="alert"></p>
 
       <div class="audio-controls" id="audio-controls-idle">
@@ -947,9 +963,10 @@
       <div class="audio-review" id="audio-controls-review" hidden>
         <audio id="audio-preview-player" class="audio-player" controls preload="metadata"></audio>
         <div class="audio-review-actions">
-          <button type="button" class="mini-btn primary" id="audio-save-insert-btn">Kaydet ve Nota Ekle</button>
-          <button type="button" class="mini-btn" id="audio-save-only-btn">Sadece Dizine Kaydet</button>
-          <button type="button" class="mini-btn danger-ghost" id="audio-retry-btn">Yeniden</button>
+          <button type="button" class="mini-btn primary" id="audio-save-insert-btn">Nota Ekle</button>
+          <button type="button" class="mini-btn primary" id="audio-save-only-btn" hidden>Tekrar Kaydet</button>
+          <button type="button" class="mini-btn" id="audio-new-btn">Yeni Kayıt</button>
+          <button type="button" class="mini-btn danger-ghost" id="audio-retry-btn">Yeniden Kaydet</button>
         </div>
       </div>
     </div>

@@ -94,6 +94,7 @@ const state = {
   tree: [],
   current: null, // { path, title, frontmatter, mtime }
   currentCanvas: null, // { path, title, data, mtime }
+  currentZincir: false,
   canvasDirty: false,
   mode: "rich", // rich | source
   dirty: false,
@@ -242,6 +243,11 @@ const els = {
   petsBallBtn: $("#pets-ball-btn"),
   pageScroll: $("#page-scroll"),
   canvasSection: $("#canvas-section"),
+  zincirSection: $("#zincir-section"),
+  zincirFrame: $("#zincir-frame"),
+  zincirSidebarBtn: $("#zincir-sidebar-btn"),
+  zincirOpenBtn: $("#zincir-open-btn"),
+  zincirSidebarBadge: $("#zincir-sidebar-badge"),
   newCanvasBtn: $("#new-canvas-btn"),
   inkToggleBtn: $("#ink-toggle-btn"),
   noteInkSvg: $("#note-ink-svg"),
@@ -1202,7 +1208,11 @@ const audioRecorder = createAudioRecorder({
     return { notePath, folder, noteBase };
   },
   async onSaveAudio(payload) {
-    return api.saveAudio(payload);
+    const res = await api.saveAudio(payload);
+    if (res?.audio?.replacedTrashPath || res?.replacedTrashPath) {
+      void refreshTrashCount();
+    }
+    return res;
   },
   async onListAudio() {
     return api.listAudio();
@@ -2685,6 +2695,18 @@ function pathFolder(path) {
 }
 
 function updateChrome() {
+  if (state.currentZincir) {
+    els.crumbPath.textContent = "2027 /";
+    els.crumbTitle.textContent = "Zinciri Kırma";
+    document.title = "Zinciri Kırma 2027 · Mürekkep";
+    if (els.inkToggleBtn) els.inkToggleBtn.hidden = true;
+    if (els.drawBtn) els.drawBtn.hidden = true;
+    if (els.uploadBtn) els.uploadBtn.hidden = true;
+    if (els.viewToggle) els.viewToggle.hidden = true;
+    if (els.wideToggleBtn) els.wideToggleBtn.hidden = true;
+    audioRecorder?.onContextChange();
+    return;
+  }
   if (state.currentCanvas) {
     const folder = pathFolder(state.currentCanvas.path);
     els.crumbPath.textContent = folder ? `${folder} /` : "Harita /";
@@ -2843,6 +2865,9 @@ function setHashForCanvas(path) {
 
 function parseHash() {
   const h = window.location.hash || "";
+  if (h === "#/zincir" || h === "#/zincir/") {
+    return { kind: "zincir" };
+  }
   const mc = h.match(/^#\/harita\/(.+)$/);
   if (mc) {
     let p = mc[1];
@@ -2856,9 +2881,65 @@ function parseHash() {
   return { kind: "note", path: p };
 }
 
+function setZincirNavActive(active) {
+  els.zincirSidebarBtn?.classList.toggle("is-active", Boolean(active));
+  els.zincirOpenBtn?.classList.toggle("is-active", Boolean(active));
+}
+
+function syncZincirTheme() {
+  const frame = els.zincirFrame;
+  if (!frame || !frame.contentWindow) return;
+  const cs = getComputedStyle(document.documentElement);
+  const pick = (name, fb) => (cs.getPropertyValue(name) || "").trim() || fb;
+  const csScheme = (cs.colorScheme || "").trim();
+  const colorScheme = csScheme.includes("dark") ? "dark" : "light";
+  const theme = {
+    paper: pick("--paper", "#f1eee8"),
+    surface: pick("--surface", "#ffffff"),
+    ink: pick("--ink", "#241d15"),
+    muted: pick("--muted", "#6f6659"),
+    line: pick("--line", "#ddd5c9"),
+    chip: pick("--hover", pick("--paper", "#f6f2eb")),
+    colorScheme,
+    hasCustomBg: document.documentElement.classList.contains("has-custom-bg"),
+    bgVeil: pick("--bg-veil", `${100 - (bgState.opacity ?? 35)}%`),
+    bgBlur: pick("--bg-blur", `${bgState.blur ?? 0}px`),
+    bgOpacity: bgState.opacity ?? 35,
+  };
+  try {
+    frame.contentWindow.postMessage({ type: "murekkep:theme", theme }, window.location.origin);
+  } catch (_) { /* yoksay */ }
+}
+
+async function refreshZincirBadge() {
+  if (!els.zincirSidebarBadge) return;
+  try {
+    const res = await fetch("/api/zincir", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const days = data?.state?.days || {};
+    const w1 = Date.UTC(2027, 0, 4);
+    const dayMs = 86400000;
+    let completedWeeks = 0;
+    for (let w = 0; w < 52; w++) {
+      let c = 0;
+      for (let d = 0; d < 7; d++) {
+        const dt = new Date(w1 + (w * 7 + d) * dayMs);
+        const k = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+        if (days[k] && days[k].done) c++;
+      }
+      if (c >= 4) completedWeeks++;
+    }
+    els.zincirSidebarBadge.textContent = `${completedWeeks}/52`;
+  } catch (_) { /* yoksay */ }
+}
+
 function showEmptyState() {
   noteInk?.clearLocal();
   inkMtime = null;
+  state.currentZincir = false;
+  setZincirNavActive(false);
+  if (els.zincirSection) els.zincirSection.hidden = true;
   if (els.canvasSection) els.canvasSection.hidden = true;
   if (els.pageScroll) els.pageScroll.hidden = false;
   els.editorSection.hidden = true;
@@ -2871,6 +2952,9 @@ function showEmptyState() {
 }
 
 function showEditor() {
+  state.currentZincir = false;
+  setZincirNavActive(false);
+  if (els.zincirSection) els.zincirSection.hidden = true;
   if (els.canvasSection) els.canvasSection.hidden = true;
   if (els.pageScroll) els.pageScroll.hidden = false;
   els.emptyState.hidden = true;
@@ -2881,6 +2965,9 @@ function showEditor() {
 function showCanvasView() {
   noteInk?.clearLocal();
   inkMtime = null;
+  state.currentZincir = false;
+  setZincirNavActive(false);
+  if (els.zincirSection) els.zincirSection.hidden = true;
   if (els.pageScroll) els.pageScroll.hidden = true;
   els.emptyState.hidden = true;
   els.editorSection.hidden = true;
@@ -2888,6 +2975,59 @@ function showCanvasView() {
   if (els.canvasSection) els.canvasSection.hidden = false;
   syncWorksheetBar();
   updateChrome();
+}
+
+function showZincirView() {
+  noteInk?.clearLocal();
+  inkMtime = null;
+  state.currentZincir = true;
+  setZincirNavActive(true);
+  if (els.pageScroll) els.pageScroll.hidden = true;
+  els.emptyState.hidden = true;
+  els.editorSection.hidden = true;
+  els.tocRail.hidden = true;
+  if (els.canvasSection) els.canvasSection.hidden = true;
+  if (els.zincirSection) els.zincirSection.hidden = false;
+  syncWorksheetBar();
+  updateChrome();
+}
+
+async function openZincirView() {
+  if (state.switching) return;
+  if (state.pendingRename) { try { await state.pendingRename; } catch (_) { /* yoksay */ } }
+  state.switching = true;
+  try {
+    await flushInkSave();
+    if (state.current && state.dirty) await flushSave();
+    if (state.currentCanvas && state.canvasDirty) await flushCanvasSave();
+    state.current = null;
+    state.currentCanvas = null;
+    state.dirty = false;
+    state.canvasDirty = false;
+    state.savedContent = "";
+    resetSaveConflict();
+    inkMtime = null;
+    showZincirView();
+    if (els.zincirFrame) {
+      if (!els.zincirFrame.getAttribute("src")) {
+        els.zincirFrame.setAttribute("src", "/zincir?embed=1&v=6");
+      } else {
+        syncZincirTheme();
+        try {
+          els.zincirFrame.contentWindow?.postMessage({ type: "murekkep:refresh-zincir" }, window.location.origin);
+        } catch (_) { /* yoksay */ }
+      }
+    }
+    state.suppressHash = true;
+    if (window.location.hash !== "#/zincir") {
+      window.location.hash = "#/zincir";
+    }
+    state.suppressHash = false;
+    renderTree();
+    setSidebarOpen(false);
+  } finally {
+    state.switching = false;
+  }
 }
 
 async function openCanvas(path) {
@@ -4981,13 +5121,16 @@ async function init() {
   await refreshTree({ keepExpanded: false });
   await loadHealth();
   void refreshWarmupBadge();
+  void refreshZincirBadge();
   connectLiveSync();
   const hashTarget = parseHash();
-  if (hashTarget?.kind === "canvas") {
+  if (hashTarget?.kind === "zincir") {
+    await openZincirView();
+  } else if (hashTarget?.kind === "canvas") {
     await openCanvas(hashTarget.path);
   } else if (hashTarget?.kind === "note") {
     await openNote(hashTarget.path);
-    if (!state.current && !state.currentCanvas && flattenAllItems(state.tree).length) showEmptyState();
+    if (!state.current && !state.currentCanvas && !state.currentZincir && flattenAllItems(state.tree).length) showEmptyState();
   } else {
     await openInitialItem();
   }
@@ -4997,6 +5140,24 @@ async function init() {
 // ---------------------------------------------------------------- Olaylar
 
 els.newBtn.addEventListener("click", () => { void createNote({}); });
+els.zincirSidebarBtn?.addEventListener("click", () => { void openZincirView(); });
+els.zincirOpenBtn?.addEventListener("click", () => { void openZincirView(); });
+els.zincirFrame?.addEventListener("load", () => { syncZincirTheme(); });
+window.addEventListener("message", (ev) => {
+  if (ev.origin !== window.location.origin) return;
+  const msg = ev.data;
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "murekkep:zincir-ready") {
+    syncZincirTheme();
+  } else if (msg.type === "murekkep:zincir-stats" && els.zincirSidebarBadge && typeof msg.completedWeeks === "number") {
+    els.zincirSidebarBadge.textContent = `${msg.completedWeeks}/52`;
+  } else if (msg.type === "murekkep:open-journal" && typeof msg.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(msg.date)) {
+    void openTodayJournal({ date: msg.date });
+  }
+});
+new MutationObserver(() => {
+  if (els.zincirFrame?.getAttribute("src")) syncZincirTheme();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
 els.featuresBtn?.addEventListener("click", () => { featuresModal.open(); });
 els.newCanvasBtn?.addEventListener("click", () => { void createCanvasFlow(); });
 els.newFolderBtn?.addEventListener("click", () => { void promptCreateFolder(); });
@@ -5076,7 +5237,8 @@ els.backdrop?.addEventListener("click", () => setSidebarOpen(false));
 window.addEventListener("hashchange", () => {
   if (state.suppressHash) return;
   const target = parseHash();
-  if (target?.kind === "canvas" && target.path !== state.currentCanvas?.path) void openCanvas(target.path);
+  if (target?.kind === "zincir" && !state.currentZincir) void openZincirView();
+  else if (target?.kind === "canvas" && target.path !== state.currentCanvas?.path) void openCanvas(target.path);
   else if (target?.kind === "note" && target.path !== state.current?.path) void openNote(target.path);
 });
 

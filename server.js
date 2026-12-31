@@ -983,6 +983,7 @@ function createApp(options) {
       if (method !== 'POST') return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
       const name = url.searchParams.get('name');
       const folder = url.searchParams.get('folder') || '';
+      const replacePath = url.searchParams.get('replace') || '';
       if (!name) return sendError(req, res, 400, 'invalid_name', 'name parametresi gerekli');
       assertUploadContentType(req);
       const { tmpPath } = vaultLib.prepareAudioTempPath(vaultDir, { name, folder });
@@ -994,7 +995,9 @@ function createApp(options) {
         try { fs.unlinkSync(tmpPath); } catch { /* yoksay */ }
         throw err;
       }
-      const audio = vaultLib.saveAudioFromFile(vaultDir, { name, folder, tmpPath, size });
+      if (replacePath) markInternalWrite(vaultDir, replacePath);
+      const audio = vaultLib.saveAudioFromFile(vaultDir, { name, folder, tmpPath, size, replacePath });
+      if (audio.replacedPath) markInternalWrite(vaultDir, audio.replacedPath);
       markInternalWrite(vaultDir, audio.path);
       broadcast({ type: 'audio', path: audio.path, clientId, time: Date.now() });
       return sendJson(req, res, 201, { ok: true, audio });
@@ -1296,6 +1299,206 @@ function createApp(options) {
         }
         throw err;
       }
+    }
+
+    if (pathname === '/api/zincir/bg') {
+      const zincirDir = path.join(vaultDir, '.murekkep');
+      const allowedExts = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/avif': '.avif' };
+      const findBg = () => {
+        try {
+          if (!fs.existsSync(zincirDir)) return null;
+          for (const ext of Object.values(allowedExts)) {
+            const p = path.join(zincirDir, `zincir-bg${ext}`);
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+          }
+        } catch { /* yoksay */ }
+        return null;
+      };
+      const removeAllBgs = () => {
+        for (const ext of Object.values(allowedExts)) {
+          const p = path.join(zincirDir, `zincir-bg${ext}`);
+          try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch { /* yoksay */ }
+        }
+      };
+
+      if (isRead) {
+        const bgPath = findBg();
+        if (!bgPath) return sendError(req, res, 404, 'not_found', 'Arka plan görseli yok');
+        const sent = sendFileWithRangeAndEtag(req, res, bgPath, {
+          contentType: mimeTypeFor(bgPath),
+          extraHeaders: { 'X-Content-Type-Options': 'nosniff' },
+          cacheControl: 'no-cache',
+        });
+        if (!sent) return sendError(req, res, 404, 'not_found', 'Arka plan görseli yok');
+        return undefined;
+      }
+      if (method === 'DELETE') {
+        removeAllBgs();
+        markInternalWrite(vaultDir, '*');
+        broadcast({ type: 'zincir', clientId, time: Date.now() });
+        return sendJson(req, res, 200, { ok: true, hasBgImage: false });
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req, 12 * 1024 * 1024);
+        const dataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl : '';
+        const m = dataUrl.match(/^data:(image\/(?:png|jpeg|webp|avif));base64,([A-Za-z0-9+/=\s]+)$/);
+        if (!m) return sendError(req, res, 400, 'invalid_image', 'Desteklenen görsel formatı: PNG, JPG, WEBP, AVIF');
+        const ext = allowedExts[m[1]];
+        const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+        if (!buf.length || buf.length > 8 * 1024 * 1024) {
+          return sendError(req, res, 413, 'payload_too_large', 'Görsel en fazla 8 MB olabilir');
+        }
+        fs.mkdirSync(zincirDir, { recursive: true });
+        removeAllBgs();
+        const dst = path.join(zincirDir, `zincir-bg${ext}`);
+        const tmp = `${dst}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, dst);
+        markInternalWrite(vaultDir, '*');
+        broadcast({ type: 'zincir', clientId, time: Date.now() });
+        return sendJson(req, res, 200, { ok: true, hasBgImage: true, bgVersion: Date.now() });
+      }
+      return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
+    }
+
+    if (pathname === '/api/zincir') {
+      const { prefs } = registry.readMergedPrefs(vaultDir);
+      const zincirDir = path.join(vaultDir, '.murekkep');
+      const zincirFile = path.join(zincirDir, 'zinciri-kirma-2027.json');
+      const defaultAppearance = {
+        preset: 'murekkep',
+        customColor: '#0e1411',
+        showLegend: false,
+        bgDim: 45,
+      };
+      const defaultState = {
+        version: 1,
+        year: 2027,
+        layout: 'sonsuzluk',
+        goalText: '',
+        yearName: '',
+        appearance: { ...defaultAppearance },
+        days: {},
+        updatedAt: null,
+      };
+      const sanitizeAppearance = (raw, fallback) => {
+        const base = fallback || defaultAppearance;
+        const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        const validPresets = ['murekkep', 'abanoz', 'kagit', 'krem', 'custom', 'image'];
+        const preset = validPresets.includes(src.preset) ? src.preset : base.preset;
+        const customColor = typeof src.customColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.customColor)
+          ? src.customColor
+          : base.customColor;
+        const showLegend = typeof src.showLegend === 'boolean' ? src.showLegend : base.showLegend;
+        const dimNum = Number(src.bgDim);
+        const bgDim = Number.isFinite(dimNum) ? Math.max(0, Math.min(85, Math.round(dimNum))) : base.bgDim;
+        return { preset, customColor, showLegend, bgDim };
+      };
+      const getBgMeta = () => {
+        for (const ext of ['.png', '.jpg', '.webp', '.avif']) {
+          const p = path.join(zincirDir, `zincir-bg${ext}`);
+          try {
+            if (fs.existsSync(p)) {
+              const st = fs.statSync(p);
+              if (st.isFile()) return { hasBgImage: true, bgVersion: Math.floor(st.mtimeMs) };
+            }
+          } catch { /* yoksay */ }
+        }
+        return { hasBgImage: false, bgVersion: 0 };
+      };
+      const readZincirState = () => {
+        try {
+          if (fs.existsSync(zincirFile)) {
+            const parsed = JSON.parse(fs.readFileSync(zincirFile, 'utf8'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const cleanDays = {};
+              if (parsed.days && typeof parsed.days === 'object' && !Array.isArray(parsed.days)) {
+                for (const [k, v] of Object.entries(parsed.days)) {
+                  if (/^\d{4}-\d{2}-\d{2}$/.test(k) && v && (v === true || v.done === true)) {
+                    cleanDays[k] = {
+                      done: true,
+                      updatedAt: typeof v === 'object' && typeof v.updatedAt === 'string' ? v.updatedAt : null,
+                    };
+                  }
+                }
+              }
+              return {
+                version: 1,
+                year: 2027,
+                layout: 'sonsuzluk',
+                goalText: typeof parsed.goalText === 'string' ? parsed.goalText : defaultState.goalText,
+                yearName: typeof parsed.yearName === 'string' ? parsed.yearName : defaultState.yearName,
+                appearance: sanitizeAppearance(parsed.appearance, defaultAppearance),
+                days: cleanDays,
+                updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+              };
+            }
+          }
+        } catch {
+          /* bozuk veya okunamayan dosya -> varsayılan */
+        }
+        return { ...defaultState, appearance: { ...defaultAppearance }, days: {} };
+      };
+
+      const today = vaultLib.localDateKey(new Date());
+      const entries = vaultLib.listJournalEntries(vaultDir, prefs.journal.folder, today);
+      const journalMap = {};
+      for (const e of entries) {
+        if (e && e.date && e.path) journalMap[e.date] = e.path;
+      }
+      const bgMeta = getBgMeta();
+
+      if (isRead) {
+        return sendJson(req, res, 200, {
+          ok: true,
+          state: readZincirState(),
+          today,
+          journalFolder: prefs.journal.folder,
+          journalMap,
+          ...bgMeta,
+        });
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readJsonBody(req, MAX_JSON_SMALL);
+        const prev = readZincirState();
+        const nextDays = {};
+        const srcDays = body && typeof body.days === 'object' && body.days && !Array.isArray(body.days)
+          ? body.days
+          : prev.days;
+        for (const [k, v] of Object.entries(srcDays)) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(k) && v && (v === true || v.done === true)) {
+            nextDays[k] = {
+              done: true,
+              updatedAt: typeof v === 'object' && typeof v.updatedAt === 'string' ? v.updatedAt : new Date().toISOString(),
+            };
+          }
+        }
+        const next = {
+          version: 1,
+          year: 2027,
+          layout: 'sonsuzluk',
+          goalText: typeof body?.goalText === 'string' ? body.goalText.slice(0, 200) : prev.goalText,
+          yearName: typeof body?.yearName === 'string' ? body.yearName.slice(0, 80) : prev.yearName,
+          appearance: sanitizeAppearance(body?.appearance, prev.appearance),
+          days: nextDays,
+          updatedAt: new Date().toISOString(),
+        };
+        fs.mkdirSync(zincirDir, { recursive: true });
+        const tmpFile = `${zincirFile}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2) + '\n', 'utf8');
+        fs.renameSync(tmpFile, zincirFile);
+        markInternalWrite(vaultDir, '*');
+        broadcast({ type: 'zincir', clientId, time: Date.now() });
+        return sendJson(req, res, 200, {
+          ok: true,
+          state: next,
+          today,
+          journalFolder: prefs.journal.folder,
+          journalMap,
+          ...bgMeta,
+        });
+      }
+      return sendError(req, res, 405, 'method_not_allowed', 'Yöntem desteklenmiyor');
     }
 
     if (pathname === '/api/activity') {
@@ -1633,10 +1836,13 @@ function createApp(options) {
     const extraHeaders = { 'X-Content-Type-Options': 'nosniff' };
     const isIndex = rel.toLowerCase() === 'index.html' || path.basename(realAbs).toLowerCase() === 'index.html';
     const ext = extensionOf(realAbs);
+    const isZincirAsset = path.basename(realAbs).toLowerCase().startsWith('zincir');
     let cacheControl = 'no-cache';
     if (isIndex) {
       extraHeaders['X-Frame-Options'] = 'DENY';
       extraHeaders['Referrer-Policy'] = 'no-referrer';
+      cacheControl = 'no-cache';
+    } else if (isZincirAsset) {
       cacheControl = 'no-cache';
     } else if (['.woff2', '.woff', '.ttf', '.otf'].includes(ext)) {
       cacheControl = 'public, max-age=86400';
@@ -1676,6 +1882,10 @@ function createApp(options) {
         if (fs.existsSync(svg)) return serveStatic(req, res, '/favicon.svg');
         res.writeHead(204, { 'Cache-Control': 'no-store' });
         return res.end();
+      }
+
+      if (pathname === '/zincir' || pathname === '/zincir/') {
+        return serveStatic(req, res, '/zincir.html');
       }
 
       if (pathname === '/api' || pathname.startsWith('/api/')) {

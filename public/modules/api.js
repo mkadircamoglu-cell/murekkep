@@ -220,10 +220,11 @@ export const api = {
   },
   listAudio: () => requestJson("/api/audio"),
   deleteAudio: (path) => requestJson(`/api/audio?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
-  async saveAudio({ blob, fileName, folder = "", mimeType = "audio/webm" }) {
+  async saveAudio({ blob, fileName, folder = "", mimeType = "audio/webm", replacePath = "" }) {
     let res;
     const qs = new URLSearchParams({ name: fileName });
     if (folder) qs.set("folder", folder);
+    if (replacePath) qs.set("replace", replacePath);
     try {
       res = await fetch(`/api/audio?${qs.toString()}`, {
         method: "POST",

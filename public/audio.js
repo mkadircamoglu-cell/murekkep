@@ -89,6 +89,8 @@ export function createAudioRecorder({
   let chunks = [];
   let recordedBlob = null;
   let previewUrl = "";
+  let savedAudio = null;
+  let replacingSession = null;
 
   let audioCtx = null;
   let analyser = null;
@@ -126,6 +128,7 @@ export function createAudioRecorder({
   const statusText = panelEl.querySelector("#audio-status-text");
   const timerEl = panelEl.querySelector("#audio-timer");
   const vizEl = panelEl.querySelector("#audio-viz");
+  const replaceHint = panelEl.querySelector("#audio-replace-hint");
   const errorBox = panelEl.querySelector("#audio-error-box");
 
   const controlsIdle = panelEl.querySelector("#audio-controls-idle");
@@ -138,6 +141,7 @@ export function createAudioRecorder({
   const previewPlayer = panelEl.querySelector("#audio-preview-player");
   const saveInsertBtn = panelEl.querySelector("#audio-save-insert-btn");
   const saveOnlyBtn = panelEl.querySelector("#audio-save-only-btn");
+  const newRecordBtn = panelEl.querySelector("#audio-new-btn");
   const retryBtn = panelEl.querySelector("#audio-retry-btn");
 
   const librarySearch = panelEl.querySelector("#audio-library-search");
@@ -203,7 +207,7 @@ export function createAudioRecorder({
       if (resetName) userEditedName = false;
     }
     if (saveInsertBtn) {
-      saveInsertBtn.hidden = !ctx.notePath;
+      saveInsertBtn.hidden = !ctx.notePath || (!savedAudio && !saving);
     }
   }
 
@@ -271,11 +275,15 @@ export function createAudioRecorder({
     }
   }
 
+  function getCurrentElapsedMs() {
+    return mode === "recording" ? elapsedMs + (Date.now() - startedAt) : elapsedMs;
+  }
+
   function updateTimerDisplay() {
-    const total = mode === "recording" ? elapsedMs + (Date.now() - startedAt) : elapsedMs;
+    const total = getCurrentElapsedMs();
     const formatted = formatDuration(total);
     if (timerEl) timerEl.textContent = formatted;
-    const stateLabel = mode === "paused" ? "Duraklatıldı" : "Kayıt";
+    const stateLabel = mode === "paused" ? "Duraklatıldı" : (replacingSession ? "Yeniden" : "Kayıt");
     miniLabel.textContent = `${formatted} · ${stateLabel}`;
   }
 
@@ -292,9 +300,41 @@ export function createAudioRecorder({
     recordedBlob = null;
   }
 
+  function clearReplacingSession({ revokePreview = true } = {}) {
+    if (!replacingSession) return;
+    if (revokePreview && replacingSession.previewUrl) {
+      URL.revokeObjectURL(replacingSession.previewUrl);
+    }
+    replacingSession = null;
+  }
+
+  function restoreReplacingSession() {
+    if (!replacingSession) return false;
+    const prev = replacingSession;
+    replacingSession = null;
+    clearPreview();
+    savedAudio = prev.audio || null;
+    recordedBlob = prev.blob || null;
+    previewUrl = prev.previewUrl || "";
+    elapsedMs = prev.elapsedMs || 0;
+    userEditedName = Boolean(prev.userEditedName);
+    if (nameInput && typeof prev.fileNameInput === "string") {
+      nameInput.value = prev.fileNameInput;
+    }
+    if (previewPlayer && previewUrl) {
+      previewPlayer.src = previewUrl;
+      previewPlayer.load();
+    }
+    mode = "review";
+    syncUI();
+    return true;
+  }
+
   function syncUI() {
     panelEl.dataset.mode = mode;
     const isActiveRec = mode === "recording" || mode === "paused";
+    const isReplacing = Boolean(replacingSession);
+    const ctx = getContext?.() || {};
     if (!isActiveRec) minimized = false;
     miniPill.hidden = !(minimized && isActiveRec);
     miniDot.dataset.state = mode;
@@ -303,23 +343,57 @@ export function createAudioRecorder({
       triggerBtn.setAttribute("aria-pressed", !panelEl.hidden ? "true" : "false");
     }
     if (controlsIdle) controlsIdle.hidden = mode !== "idle";
-    if (controlsActive) controlsActive.hidden = !(mode === "recording" || mode === "paused");
+    if (controlsActive) controlsActive.hidden = !isActiveRec;
     if (controlsReview) controlsReview.hidden = mode !== "review";
     if (vizEl) vizEl.hidden = mode === "review";
 
-    if (statusDot) statusDot.dataset.state = mode;
+    if (statusDot) statusDot.dataset.state = saving ? "saving" : mode;
     if (statusText) {
-      statusText.textContent =
-        mode === "recording" ? "Kaydediliyor…" :
-        mode === "paused" ? "Duraklatıldı" :
-        mode === "review" ? "Kayıt hazır — dinleyip kaydedebilirsiniz" :
-        "Kayıt için hazır";
+      if (saving) {
+        statusText.textContent = isReplacing ? "Yeni kayıt kaydediliyor…" : "Kaydediliyor…";
+      } else if (mode === "recording") {
+        statusText.textContent = isReplacing ? "Yeniden kaydediliyor…" : "Kaydediliyor…";
+      } else if (mode === "paused") {
+        statusText.textContent = "Duraklatıldı";
+      } else if (mode === "review") {
+        statusText.textContent = savedAudio
+          ? `Kaydedildi · ${savedAudio.name}`
+          : "Kayıt kaydedilemedi — tekrar deneyebilirsiniz";
+      } else {
+        statusText.textContent = "Kayıt için hazır";
+      }
+    }
+    if (replaceHint) {
+      const showHint = isReplacing && (isActiveRec || saving || (mode === "review" && !savedAudio));
+      replaceHint.hidden = !showHint;
+      if (showHint) {
+        const prevName = replacingSession?.audio?.name;
+        replaceHint.textContent = prevName
+          ? `Önceki kayıt (“${prevName}”) korunuyor — yeni kaydı bitirirseniz çöpe taşınır, İptal ederseniz aynen kalır.`
+          : "Önceki kayıt korunuyor — İptal ederseniz geri dönülür.";
+      } else {
+        replaceHint.textContent = "";
+      }
     }
     if (pauseBtn) {
       pauseBtn.textContent = mode === "paused" ? "Devam Et" : "Duraklat";
     }
-    if (saveInsertBtn) saveInsertBtn.disabled = saving;
-    if (saveOnlyBtn) saveOnlyBtn.disabled = saving;
+    if (saveInsertBtn) {
+      saveInsertBtn.hidden = !ctx.notePath || (!savedAudio && !saving);
+      saveInsertBtn.disabled = saving || !savedAudio;
+    }
+    if (saveOnlyBtn) {
+      saveOnlyBtn.hidden = saving || Boolean(savedAudio) || !recordedBlob;
+      saveOnlyBtn.disabled = saving;
+    }
+    if (newRecordBtn) {
+      newRecordBtn.hidden = saving;
+      newRecordBtn.disabled = saving;
+      newRecordBtn.textContent = !savedAudio && isReplacing ? "Önceki Kayda Dön" : "Yeni Kayıt";
+    }
+    if (retryBtn) {
+      retryBtn.disabled = saving;
+    }
     updateTimerDisplay();
   }
 
@@ -334,17 +408,25 @@ export function createAudioRecorder({
     if (activeTab === "library") void refreshLibrary();
   }
 
+  function handleStartFailure(msg) {
+    if (replacingSession) {
+      restoreReplacingSession();
+    }
+    showError(msg);
+  }
+
   async function startRecording() {
     showError("");
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      showError("Bu tarayıcıda mikrofon erişimi desteklenmiyor.");
+      handleStartFailure("Bu tarayıcıda mikrofon erişimi desteklenmiyor.");
       return;
     }
     if (typeof MediaRecorder === "undefined") {
-      showError("Bu tarayıcıda MediaRecorder desteklenmiyor.");
+      handleStartFailure("Bu tarayıcıda MediaRecorder desteklenmiyor.");
       return;
     }
     clearPreview();
+    savedAudio = null;
     chunks = [];
     elapsedMs = 0;
 
@@ -358,29 +440,34 @@ export function createAudioRecorder({
       });
     } catch (err) {
       if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
-        showError("Mikrofon izni reddedildi. Tarayıcı adres çubuğundan mikrofon izni verin.");
+        handleStartFailure("Mikrofon izni reddedildi. Tarayıcı adres çubuğundan mikrofon izni verin.");
       } else if (err?.name === "NotFoundError") {
-        showError("Sistemde kullanılabilir bir mikrofon bulunamadı.");
+        handleStartFailure("Sistemde kullanılabilir bir mikrofon bulunamadı.");
       } else {
-        showError(`Mikrofon açılamadı: ${err?.message || "bilinmeyen hata"}`);
+        handleStartFailure(`Mikrofon açılamadı: ${err?.message || "bilinmeyen hata"}`);
       }
       return;
     }
 
+    let activeRecorder;
     try {
       const options = format.mime ? { mimeType: format.mime } : {};
-      recorder = new MediaRecorder(mediaStream, options);
+      activeRecorder = new MediaRecorder(mediaStream, options);
+      recorder = activeRecorder;
     } catch (err) {
       stopMediaStream();
-      showError(`Kayıt başlatılamadı: ${err?.message || "desteklenmeyen biçim"}`);
+      handleStartFailure(`Kayıt başlatılamadı: ${err?.message || "desteklenmeyen biçim"}`);
       return;
     }
 
-    recorder.addEventListener("dataavailable", (e) => {
+    activeRecorder.addEventListener("dataavailable", (e) => {
+      if (recorder !== activeRecorder) return;
       if (e.data && e.data.size > 0) chunks.push(e.data);
     });
 
-    recorder.addEventListener("stop", () => {
+    activeRecorder.addEventListener("stop", () => {
+      if (recorder !== activeRecorder) return;
+      recorder = null;
       clearTimer();
       stopVisualizer();
       stopMediaStream();
@@ -388,13 +475,18 @@ export function createAudioRecorder({
         chunks = [];
         return;
       }
-      const mimeType = recorder?.mimeType || format.contentType || "audio/webm";
+      const mimeType = activeRecorder?.mimeType || format.contentType || "audio/webm";
       recordedBlob = new Blob(chunks, { type: mimeType });
       chunks = [];
       if (!recordedBlob.size) {
-        mode = "idle";
-        showError("Kayıt boş oluştu, tekrar deneyin.");
-        syncUI();
+        if (replacingSession) {
+          restoreReplacingSession();
+          showError("Yeni kayıt boş oluştu, önceki kaydınız korundu.");
+        } else {
+          mode = "idle";
+          showError("Kayıt boş oluştu, tekrar deneyin.");
+          syncUI();
+        }
         return;
       }
       previewUrl = URL.createObjectURL(recordedBlob);
@@ -402,19 +494,19 @@ export function createAudioRecorder({
         previewPlayer.src = previewUrl;
         previewPlayer.load();
       }
+      savedAudio = null;
       mode = "review";
       if (minimized) {
         minimized = false;
         panelEl.hidden = false;
       }
       syncUI();
-      nameInput?.focus();
-      nameInput?.select();
+      void autoSaveRecording();
     });
 
     mode = "recording";
     startedAt = Date.now();
-    recorder.start(250);
+    activeRecorder.start(250);
     startVisualizer(mediaStream);
     clearTimer();
     timerId = setInterval(updateTimerDisplay, 200);
@@ -444,19 +536,26 @@ export function createAudioRecorder({
     }
   }
 
-  function cancelRecording() {
+  function cancelRecording({ restorePrevious = false } = {}) {
+    const activeRecorder = recorder;
+    recorder = null;
     mode = "idle";
-    elapsedMs = 0;
     clearTimer();
     stopVisualizer();
-    if (recorder && (recorder.state === "recording" || recorder.state === "paused")) {
-      try { recorder.stop(); } catch (_) { /* yoksay */ }
+    if (activeRecorder && (activeRecorder.state === "recording" || activeRecorder.state === "paused")) {
+      try { activeRecorder.stop(); } catch (_) { /* yoksay */ }
     }
-    recorder = null;
     chunks = [];
     stopMediaStream();
-    clearPreview();
     showError("");
+    if (restorePrevious && replacingSession) {
+      restoreReplacingSession();
+      return;
+    }
+    elapsedMs = 0;
+    savedAudio = null;
+    clearPreview();
+    clearReplacingSession({ revokePreview: true });
     syncUI();
   }
 
@@ -467,7 +566,7 @@ export function createAudioRecorder({
     return `${cleaned}${format.ext}`;
   }
 
-  async function saveRecording({ insertIntoNote }) {
+  async function autoSaveRecording() {
     if (!recordedBlob || saving) return;
     showError("");
     saving = true;
@@ -476,30 +575,38 @@ export function createAudioRecorder({
       const ctx = getContext?.() || {};
       const folder = ctx.folder || "";
       const fileName = buildFinalFileName();
+      const replacePath = replacingSession?.audio?.path || "";
       const res = await onSaveAudio?.({
         blob: recordedBlob,
         fileName,
         folder,
         mimeType: format.contentType || recordedBlob.type || "audio/webm",
+        ...(replacePath ? { replacePath } : {}),
       });
       const audio = res?.audio || res;
       if (!audio || !audio.name) throw new Error("Ses kaydı kaydedilemedi.");
 
-      if (insertIntoNote && ctx.notePath) {
-        const embedTarget = audio.folder === folder ? audio.name : audio.path;
-        onInsertAudio?.({ ...audio, embedTarget }, afterBlockId);
-        onToast?.(`"${audio.name}" dizine kaydedildi ve nota eklendi.`, "success");
-      } else {
+      savedAudio = audio;
+      let deleteWarningShown = false;
+      let replacedOld = Boolean(audio.replacedPath || res?.replacedPath);
+      if (!replacedOld && replacePath && replacePath !== audio.path && typeof onDeleteAudio === "function") {
+        try {
+          await onDeleteAudio(replacePath);
+          replacedOld = true;
+        } catch (_) {
+          deleteWarningShown = true;
+          onToast?.(`"${audio.name}" kaydedildi, ancak önceki kayıt çöpe taşınamadı.`, "info");
+        }
+      }
+      clearReplacingSession({ revokePreview: true });
+
+      if (replacedOld) {
+        onToast?.(`"${audio.name}" kaydedildi (önceki kayıt çöp kutusuna taşındı).`, "success");
+      } else if (!deleteWarningShown) {
         const where = audio.folder ? `${audio.folder}/` : "mevcut dizine";
         onToast?.(`"${audio.name}" ${where} kaydedildi.`, "success");
       }
 
-      clearPreview();
-      mode = "idle";
-      elapsedMs = 0;
-      userEditedName = false;
-      syncFolderContext({ resetName: true });
-      syncUI();
       libraryLoaded = false;
       if (activeTab === "library") void refreshLibrary();
     } catch (err) {
@@ -508,6 +615,57 @@ export function createAudioRecorder({
       saving = false;
       syncUI();
     }
+  }
+
+  function insertSavedIntoNote() {
+    if (!savedAudio || saving) return;
+    const ctx = getContext?.() || {};
+    if (!ctx.notePath) return;
+    const folder = ctx.folder || "";
+    const embedTarget = (savedAudio.folder || "") === folder ? savedAudio.name : savedAudio.path;
+    onInsertAudio?.({ ...savedAudio, embedTarget }, afterBlockId);
+    onToast?.(`"${savedAudio.name}" nota eklendi.`, "success");
+  }
+
+  function startReRecord() {
+    if (saving) return;
+    if (!replacingSession && (savedAudio || recordedBlob)) {
+      replacingSession = {
+        audio: savedAudio,
+        blob: recordedBlob,
+        previewUrl,
+        elapsedMs,
+        fileNameInput: nameInput?.value || "",
+        userEditedName,
+      };
+      savedAudio = null;
+      recordedBlob = null;
+      previewUrl = "";
+      if (previewPlayer) {
+        previewPlayer.pause();
+        previewPlayer.removeAttribute("src");
+        previewPlayer.load();
+      }
+    }
+    void startRecording();
+  }
+
+  function resetToIdle() {
+    if (saving) return;
+    if (!savedAudio && replacingSession) {
+      showError("");
+      restoreReplacingSession();
+      return;
+    }
+    clearReplacingSession({ revokePreview: true });
+    savedAudio = null;
+    clearPreview();
+    mode = "idle";
+    elapsedMs = 0;
+    userEditedName = false;
+    showError("");
+    syncFolderContext({ resetName: true });
+    syncUI();
   }
 
   function renderLibrary() {
@@ -611,6 +769,19 @@ export function createAudioRecorder({
             delBtn.disabled = true;
             await onDeleteAudio(item.path);
             if (expandedPlayerPath === item.path) expandedPlayerPath = null;
+            if (savedAudio?.path === item.path) {
+              savedAudio = null;
+              clearPreview();
+              if (mode === "review") {
+                mode = "idle";
+                elapsedMs = 0;
+                syncUI();
+              }
+            }
+            if (replacingSession?.audio?.path === item.path) {
+              replacingSession.audio = null;
+              syncUI();
+            }
             libraryLoaded = false;
             onToast?.(`"${item.name}" çöp kutusuna taşındı.`, "action");
             await refreshLibrary();
@@ -696,8 +867,11 @@ export function createAudioRecorder({
   nameInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && mode === "review") {
       e.preventDefault();
-      const ctx = getContext?.() || {};
-      void saveRecording({ insertIntoNote: !!ctx.notePath });
+      if (!savedAudio && recordedBlob) {
+        void autoSaveRecording();
+      } else if (savedAudio) {
+        insertSavedIntoNote();
+      }
     }
   });
   startBtn?.addEventListener("click", () => { void startRecording(); });
@@ -705,6 +879,27 @@ export function createAudioRecorder({
   stopBtn?.addEventListener("click", () => stopRecording());
   cancelBtn?.addEventListener("click", async () => {
     if (mode === "recording" || mode === "paused") {
+      if (replacingSession) {
+        const totalMs = getCurrentElapsedMs();
+        if (totalMs >= 3000) {
+          const prevName = replacingSession.audio?.name;
+          const ok = onConfirm
+            ? await onConfirm({
+                title: "Yeniden kayıt iptal edilsin mi?",
+                message: prevName
+                  ? `Yeni deneme silinecek, önceki kaydınız (“${prevName}”) aynen korunacak.`
+                  : "Yeni deneme silinecek, önceki kaydınız korunacak.",
+                confirmLabel: "İptal et ve öncekini koru",
+                cancelLabel: "Kayda devam et",
+                danger: true,
+              })
+            : window.confirm("Yeniden kayıt iptal edilip önceki kayıt korunsun mu?");
+          if (!ok) return;
+        }
+        cancelRecording({ restorePrevious: true });
+        onToast?.("Yeniden kayıt iptal edildi — önceki kayıt korundu.", "info");
+        return;
+      }
       const ok = onConfirm
         ? await onConfirm({
             title: "Ses kaydı iptal edilsin mi?",
@@ -718,15 +913,10 @@ export function createAudioRecorder({
     }
     cancelRecording();
   });
-  retryBtn?.addEventListener("click", () => {
-    clearPreview();
-    mode = "idle";
-    elapsedMs = 0;
-    showError("");
-    syncUI();
-  });
-  saveInsertBtn?.addEventListener("click", () => { void saveRecording({ insertIntoNote: true }); });
-  saveOnlyBtn?.addEventListener("click", () => { void saveRecording({ insertIntoNote: false }); });
+  retryBtn?.addEventListener("click", () => startReRecord());
+  newRecordBtn?.addEventListener("click", () => resetToIdle());
+  saveInsertBtn?.addEventListener("click", () => insertSavedIntoNote());
+  saveOnlyBtn?.addEventListener("click", () => { void autoSaveRecording(); });
   librarySearch?.addEventListener("input", () => {
     libraryFilter = librarySearch.value || "";
     renderLibrary();
@@ -734,7 +924,7 @@ export function createAudioRecorder({
   libraryRefreshBtn?.addEventListener("click", () => { void refreshLibrary(); });
 
   window.addEventListener("beforeunload", (e) => {
-    if (mode === "recording" || mode === "paused" || mode === "review") {
+    if (mode === "recording" || mode === "paused" || saving || (mode === "review" && !savedAudio && recordedBlob)) {
       e.preventDefault();
       e.returnValue = "";
     }

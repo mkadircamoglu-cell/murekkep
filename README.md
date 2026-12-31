@@ -63,17 +63,15 @@ Testler geçici bir kasa dizini, izole rastgele port ve Flashcard köprüsü iç
 `mockTransport` kancası kullanır; gerçek `vault/`, `~/.config/murekkep/vaults.json`
 ve yerel `flashcard` dizininizdeki dosyalarınıza dokunmaz.
 
-## Yedekleme ve Arşiv (`scripts/archive.mjs`)
+## Çift Repolu GitHub Yedekleme (`scripts/backup.mjs`)
 
-Proje ve `vault/` içerikleri atomik olarak `.archive/murekkep-latest.tar.gz`
-dosyasında tutulur; ayrıca `.archive/history/code-*.tar.gz` altında son **5**
-kod yedeği (`N=5` rotasyon) saklanır:
+Uygulama kodu (`public`) ve kişisel kasa (`vault/`, kendi bağımsız `.git` deposuyla `private`) ayrı GitHub repolarında yedeklenir; `scripts/backup.mjs` çapraz repo koruması, sır/`#ozel` taraması ve public push öncesi otomatik `npm test` kapısı uygular:
 
 ```bash
-npm run archive -- "kısa güncelleme açıklaması"
-npm run archive:info
-npm run archive:restore -- --yes                # tam geri yükleme (proje + vault)
-npm run archive:restore -- --yes --code-only    # yalnızca kod geri yükleme (vault korunur)
+npm run backup -- "kısa güncelleme açıklaması"   # kasa (private) + kod (public)
+npm run backup:vault -- "günlük yedek"           # yalnızca kişisel kasa (private)
+npm run backup:code -- "özellik açıklaması"      # test kapılı yalnızca kod (public)
+npm run backup:status                            # iki reponun canlı durumu
 ```
 
 ## Klasör Yapısı
@@ -117,7 +115,7 @@ npm run archive:restore -- --yes --code-only    # yalnızca kod geri yükleme (v
 │       ├── youtube-player.js      # Yüzen mini YouTube oynatıcı ve zaman damgası ekleme
 │       └── workspace-panels.js    # Aktivite, Görevler, Denetçi, Sürüm Geçmişi/Diff, Split-Pane, Hover Önizleme
 ├── scripts/
-│   ├── archive.mjs                # Atomik arşiv + N=5 kod rotasyonu + --code-only geri yükleme
+│   ├── backup.mjs                 # Çift repolu GitHub yedekleme (private kasa + test kapılı public kod)
 │   ├── launch-murekkep.sh         # Başlatıcı (sağlık kontrolü, xdg-open, log rotasyonu)
 │   ├── stop-murekkep.sh           # Durdurucu
 │   └── run-server.sh              # Sunucu sarmalayıcısı

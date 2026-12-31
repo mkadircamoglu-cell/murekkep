@@ -7,7 +7,7 @@ import {
   parseYouTubeId, youtubeThumb, foldTr, foldWikiTr, serializeBlocks, parseBlocks, noteBasename,
 } from "./markdown.js";
 import {
-  renderDatabaseBlock, createEmptyDatabase, createTradingJournalDatabase, cloneDbData,
+  renderDatabaseBlock, createEmptyDatabase, createTradingJournalDatabase, cloneDbData, closeDbPopover,
 } from "./database.js";
 import {
   splitInlineMath, hasInlineMath, renderLatexToMathML, renderHighlightedCode,
@@ -227,7 +227,7 @@ export function createEditor({ root, container, callbacks = {} }) {
       if (undoTypingPending && undoTypingBlockId === targetId) {
         clearTimeout(undoTypingTimer);
         undoTypingTimer = setTimeout(() => { undoTypingPending = false; undoTypingBlockId = null; }, 650);
-        return;
+        return null;
       }
       undoTypingPending = true;
       undoTypingBlockId = targetId;
@@ -243,9 +243,17 @@ export function createEditor({ root, container, callbacks = {} }) {
     const snapBlocks = targetId
       ? blocks.map((b) => (b.id === targetId ? cloneOneBlock(b) : b))
       : cloneBlocks(blocks);
-    undoStack.push({ blocks: snapBlocks, activeId, caretOffset });
+    const snap = { blocks: snapBlocks, activeId: targetId || activeId, caretOffset };
+    undoStack.push(snap);
     if (undoStack.length > MAX_HISTORY) undoStack.shift();
     redoStack = [];
+    return snap;
+  }
+
+  function discardTopUndo(snap) {
+    if (snap && undoStack.length && undoStack[undoStack.length - 1] === snap) {
+      undoStack.pop();
+    }
   }
 
   function restoreSnapshot(snap) {
@@ -256,6 +264,7 @@ export function createEditor({ root, container, callbacks = {} }) {
     clearBlockSelection();
     hideFormatBar();
     closePopup(false);
+    closeDbPopover();
     blocks = cloneBlocks(snap.blocks);
     if (!blocks.length) blocks = [{ id: uid(), type: "paragraph", text: "" }];
     renderAll();
@@ -1290,12 +1299,13 @@ export function createEditor({ root, container, callbacks = {} }) {
         const originalVal = String(getVal() ?? "");
         inp.value = originalVal;
         inp.setAttribute("aria-label", isHeader ? "Tablo başlığı" : "Tablo hücresi");
+        let undoSnap = null;
         let pushedUndo = false;
         let finished = false;
         inp.addEventListener("input", () => {
           if (finished) return;
           if (!pushedUndo) {
-            pushUndo({ activeId: block.id });
+            undoSnap = pushUndo({ activeId: block.id });
             pushedUndo = true;
           }
           setVal(inp.value);
@@ -1303,11 +1313,11 @@ export function createEditor({ root, container, callbacks = {} }) {
           notifyChange();
         });
         const commitVal = () => {
-          if (finished) return;
+          if (finished || !document.contains(cellEl)) return;
           finished = true;
           const prev = String(getVal() ?? "");
           if (inp.value !== prev) {
-            if (!pushedUndo) pushUndo({ activeId: block.id });
+            if (!pushedUndo) undoSnap = pushUndo({ activeId: block.id });
             setVal(inp.value);
             markBlockDirty(block.id, block);
             notifyChange({ immediate: true });
@@ -1362,6 +1372,7 @@ export function createEditor({ root, container, callbacks = {} }) {
             finished = true;
             if (pushedUndo) {
               setVal(originalVal);
+              discardTopUndo(undoSnap);
               markBlockDirty(block.id, block);
               notifyChange({ immediate: true });
             }
@@ -1850,7 +1861,8 @@ export function createEditor({ root, container, callbacks = {} }) {
       body.appendChild(renderTableBody(block));
     } else if (block.type === "database") {
       body.appendChild(renderDatabaseBlock(block, {
-        pushUndo,
+        pushUndo: () => pushUndo({ activeId: block.id }),
+        discardTopUndo,
         onMutate: ({ rerender = true, immediate = true } = {}) => {
           invalidateBlockStats(block);
           if (rerender) rerenderBlock(block.id);
@@ -3352,25 +3364,56 @@ export function createEditor({ root, container, callbacks = {} }) {
     submitYoutube(form.dataset.ytForm, input?.value || "");
   });
 
+  function isEditorVisible() {
+    if (container.hidden || !document.contains(container)) return false;
+    if (typeof container.closest === "function" && container.closest("[hidden]")) return false;
+    return true;
+  }
+
+  function hasOpenBlockingOverlay() {
+    if (typeof document.querySelectorAll === "function") {
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      for (const m of modals) {
+        if (typeof m.closest === "function" ? !m.closest("[hidden]") : !m.hidden) return true;
+      }
+    }
+    const inkBar = document.getElementById?.("note-ink-bar");
+    if (inkBar && !inkBar.hidden) return true;
+    return false;
+  }
+
   // Çoklu blok seçimi veya bloklar arası seçimde global klavye olayları
   document.addEventListener("keydown", (e) => {
-    if (container.hidden || !document.contains(container)) return;
+    if (e.defaultPrevented || !isEditorVisible() || hasOpenBlockingOverlay()) return;
     const targetTag = e.target?.tagName;
-    const inOtherInput = (targetTag === "INPUT" || targetTag === "TEXTAREA") && !container.contains(e.target);
+    const isEditableTarget = targetTag === "INPUT" || targetTag === "TEXTAREA" || targetTag === "SELECT" || !!e.target?.isContentEditable;
+    const inOtherInput = isEditableTarget && !container.contains(e.target);
     if (inOtherInput) return;
+    if (e.target?.classList?.contains?.("db-search-input")) return;
 
     const mod = e.ctrlKey || e.metaKey;
+    const activeEl = document.activeElement;
+    const inContainer = !!(activeEl && container.contains(activeEl));
+    const neutralFocus = !activeEl || activeEl === document.body || activeEl === document.documentElement;
 
-    // Geri al / Yinele (editör içindeyken veya blok seçiliyken)
-    if (mod && !e.altKey && (container.contains(document.activeElement) || selectedIds.size > 0)) {
+    // Geri al / Yinele (editör içindeyken, blok seçiliyken veya tablo/veritabanı yeniden çizimi sonrası odak gövdeye düştüğünde)
+    if (mod && !e.altKey && (inContainer || selectedIds.size > 0 || neutralFocus)) {
       const k = e.key.toLowerCase();
       if (k === "z" && !e.shiftKey) {
-        e.preventDefault();
-        undo();
+        if (inContainer) {
+          e.preventDefault();
+          undo();
+        } else if (undo()) {
+          e.preventDefault();
+        }
         return;
       } else if ((k === "z" && e.shiftKey) || k === "y") {
-        e.preventDefault();
-        redo();
+        if (inContainer) {
+          e.preventDefault();
+          redo();
+        } else if (redo()) {
+          e.preventDefault();
+        }
         return;
       }
     }

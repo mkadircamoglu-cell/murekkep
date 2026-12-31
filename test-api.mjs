@@ -1209,6 +1209,50 @@ try {
       body: fakeAudio,
     });
     assert(csrfAud.status === 403, `audio csrf ${csrfAud.status}`);
+
+    // 7) Yeniden kaydetme (atomik replace): yeni kayıt gelince eskiyi .trash'a taşır, başarısız yüklemede eskiyi korur
+    const firstPayload = Buffer.from('OggS-take-1-original-voice');
+    const secondPayload = Buffer.from('OggS-take-2-better-voice');
+    const firstSave = await api('POST', '/api/audio?name=yeniden-test.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: firstPayload,
+    });
+    assert(firstSave.status === 201 && firstSave.json.audio.path === 'yeniden-test.webm', `first save ${firstSave.text}`);
+
+    // Boş yükleme (hata durumu): eski kayıt kesinlikle korunmalı
+    const emptyReplace = await api('POST', '/api/audio?name=yeniden-test.webm&replace=yeniden-test.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: Buffer.alloc(0),
+    });
+    assert(emptyReplace.status === 400, `empty replace must fail ${emptyReplace.status}`);
+    assert(fs.readFileSync(path.join(vaultDir, 'yeniden-test.webm')).equals(firstPayload), 'boş yüklemede eski kayıt korunmalı');
+
+    // replace parametresinde path traversal reddedilmeli
+    const badReplace = await api('POST', '/api/audio?name=yeniden-test.webm&replace=../disari.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: secondPayload,
+    });
+    assert(badReplace.status === 400, `traversal replace must fail ${badReplace.status}`);
+    assert(fs.readFileSync(path.join(vaultDir, 'yeniden-test.webm')).equals(firstPayload), 'hatalı replace eski kaydı bozmamalı');
+
+    // Başarılı yeniden kayıt: eski dosya .trash'a taşınmalı, yeni dosya temiz adı almalı
+    const replacedSave = await api('POST', '/api/audio?name=yeniden-test.webm&replace=yeniden-test.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: secondPayload,
+    });
+    assert(replacedSave.status === 201, `replaced save ${replacedSave.text}`);
+    assert(replacedSave.json.audio.name === 'yeniden-test.webm', `same clean name ${replacedSave.json.audio.name}`);
+    assert(replacedSave.json.audio.replacedPath === 'yeniden-test.webm', `replacedPath ${replacedSave.text}`);
+    assert(replacedSave.json.audio.replacedTrashPath && replacedSave.json.audio.replacedTrashPath.startsWith('.trash/'), `trashPath ${replacedSave.text}`);
+    assert(fs.readFileSync(path.join(vaultDir, 'yeniden-test.webm')).equals(secondPayload), 'yeni kayıt içeriği yazılmalı');
+    assert(fs.readFileSync(path.join(vaultDir, replacedSave.json.audio.replacedTrashPath)).equals(firstPayload), 'eski kayıt çöp kutusunda saklanmalı');
+
+    // Önceki kayıt zaten dışarıdan silindiyse replace yine de yeni kaydı başarıyla kaydetmeli
+    const missingReplace = await api('POST', '/api/audio?name=yeni-temiz.webm&replace=olmayan-eski.webm', {
+      headers: { 'Content-Type': 'audio/webm' },
+      body: secondPayload,
+    });
+    assert(missingReplace.status === 201 && missingReplace.json.audio.name === 'yeni-temiz.webm', `missing replace ${missingReplace.text}`);
   });
 
   await test('aktivite günlüğü: yerel saat, autosave birleştirme, anlık tik, kod bloğu filtresi, lastEditAt ve gizlilik', async () => {

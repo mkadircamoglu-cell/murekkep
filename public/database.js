@@ -969,7 +969,7 @@ function buildEquityCurveSvg(equity, finalTotal) {
 
 let activeDbPopover = null;
 
-function closeDbPopover() {
+export function closeDbPopover() {
   if (!activeDbPopover) return;
   activeDbPopover.remove();
   activeDbPopover = null;
@@ -1138,6 +1138,48 @@ export function renderDatabaseBlock(block, ctx) {
 
   const commit = ({ rerender = true, immediate = true } = {}) => {
     ctx.onMutate?.({ rerender, immediate });
+  };
+
+  const bindLiveTextInput = (inp, { getVal, setVal, formatCommit = (v) => v, rerenderOnCommit = true } = {}) => {
+    let pushedUndo = false;
+    let committed = false;
+    inp.addEventListener("input", () => {
+      if (!pushedUndo) {
+        ctx.pushUndo?.();
+        pushedUndo = true;
+      }
+      committed = false;
+      setVal(inp.value);
+      commit({ rerender: false, immediate: false });
+    });
+    const flushCommit = () => {
+      if (committed || !document.contains(inp)) return;
+      const formatted = formatCommit(inp.value);
+      const current = String(getVal() ?? "");
+      if (!pushedUndo && formatted !== current) {
+        ctx.pushUndo?.();
+        pushedUndo = true;
+      }
+      if (!pushedUndo) return;
+      committed = true;
+      setVal(formatted);
+      if (!rerenderOnCommit && inp.value !== formatted) inp.value = formatted;
+      commit({ rerender: rerenderOnCommit, immediate: true });
+      if (!rerenderOnCommit) {
+        pushedUndo = false;
+        committed = false;
+      }
+    };
+    inp.addEventListener("change", flushCommit);
+    inp.addEventListener("blur", () => {
+      if (!rerenderOnCommit) {
+        if (pushedUndo && !committed) flushCommit();
+        pushedUndo = false;
+        committed = false;
+      } else if (pushedUndo && !committed) {
+        flushCommit();
+      }
+    });
   };
 
   const openRowDetail = (row) => {
@@ -1738,10 +1780,11 @@ export function renderDatabaseBlock(block, ctx) {
   titleInput.className = "db-title-input";
   titleInput.value = data.title || "Trades";
   titleInput.setAttribute("aria-label", "Veritabanı başlığı");
-  titleInput.addEventListener("change", () => {
-    ctx.pushUndo?.();
-    data.title = titleInput.value.trim() || "Veritabanı";
-    commit({ rerender: false });
+  bindLiveTextInput(titleInput, {
+    getVal: () => data.title || "",
+    setVal: (v) => { data.title = v; },
+    formatCommit: (v) => v.trim() || "Veritabanı",
+    rerenderOnCommit: false,
   });
   head.appendChild(titleInput);
 
@@ -2077,10 +2120,10 @@ export function renderDatabaseBlock(block, ctx) {
           inp.value = String(rawVal ?? "");
           inp.placeholder = "Adsız";
           inp.setAttribute("aria-label", col.name);
-          inp.addEventListener("change", () => {
-            ctx.pushUndo?.();
-            row.values[col.id] = inp.value;
-            commit({ rerender: true });
+          bindLiveTextInput(inp, {
+            getVal: () => row.values[col.id] ?? "",
+            setVal: (v) => { row.values[col.id] = v; },
+            rerenderOnCommit: true,
           });
           wrap.appendChild(inp);
 
@@ -2161,16 +2204,50 @@ export function renderDatabaseBlock(block, ctx) {
             inp.max = String(max);
             inp.className = "db-cell-input db-cell-num-input mono";
             inp.value = num === null ? "" : String(num);
-            const done = () => {
+            const origVal = row.values[col.id];
+            const readVal = () => {
               const next = parseNum(inp.value);
-              ctx.pushUndo?.();
-              row.values[col.id] = next === null ? "" : Math.max(0, Math.min(max, next));
-              commit({ rerender: true });
+              return next === null ? "" : Math.max(0, Math.min(max, next));
+            };
+            let undoSnap = null;
+            let pushedUndo = false;
+            let finished = false;
+            inp.addEventListener("input", () => {
+              if (finished) return;
+              const nextVal = readVal();
+              if (!pushedUndo) {
+                undoSnap = ctx.pushUndo?.();
+                pushedUndo = true;
+              }
+              row.values[col.id] = nextVal;
+              commit({ rerender: false, immediate: false });
+            });
+            const done = () => {
+              if (finished || !document.contains(inp)) return;
+              finished = true;
+              const nextVal = readVal();
+              if (pushedUndo || nextVal !== origVal) {
+                if (!pushedUndo) ctx.pushUndo?.();
+                row.values[col.id] = nextVal;
+                commit({ rerender: true, immediate: true });
+              } else {
+                ctx.rerenderOnly?.();
+              }
             };
             inp.addEventListener("blur", done);
             inp.addEventListener("keydown", (e) => {
               if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
-              if (e.key === "Escape") { e.preventDefault(); ctx.rerenderOnly?.(); }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                finished = true;
+                if (pushedUndo) {
+                  row.values[col.id] = origVal;
+                  ctx.discardTopUndo?.(undoSnap);
+                  commit({ rerender: true, immediate: true });
+                } else {
+                  ctx.rerenderOnly?.();
+                }
+              }
             });
             btn.replaceWith(inp);
             inp.focus();
@@ -2195,16 +2272,50 @@ export function renderDatabaseBlock(block, ctx) {
             inp.step = "any";
             inp.className = "db-cell-input db-cell-num-input mono";
             inp.value = num === null ? "" : String(num);
-            const done = () => {
+            const origVal = row.values[col.id];
+            const readVal = () => {
               const next = parseNum(inp.value);
-              ctx.pushUndo?.();
-              row.values[col.id] = next === null ? "" : next;
-              commit({ rerender: true });
+              return next === null ? "" : next;
+            };
+            let undoSnap = null;
+            let pushedUndo = false;
+            let finished = false;
+            inp.addEventListener("input", () => {
+              if (finished) return;
+              const nextVal = readVal();
+              if (!pushedUndo) {
+                undoSnap = ctx.pushUndo?.();
+                pushedUndo = true;
+              }
+              row.values[col.id] = nextVal;
+              commit({ rerender: false, immediate: false });
+            });
+            const done = () => {
+              if (finished || !document.contains(inp)) return;
+              finished = true;
+              const nextVal = readVal();
+              if (pushedUndo || nextVal !== origVal) {
+                if (!pushedUndo) ctx.pushUndo?.();
+                row.values[col.id] = nextVal;
+                commit({ rerender: true, immediate: true });
+              } else {
+                ctx.rerenderOnly?.();
+              }
             };
             inp.addEventListener("blur", done);
             inp.addEventListener("keydown", (e) => {
               if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
-              if (e.key === "Escape") { e.preventDefault(); ctx.rerenderOnly?.(); }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                finished = true;
+                if (pushedUndo) {
+                  row.values[col.id] = origVal;
+                  ctx.discardTopUndo?.(undoSnap);
+                  commit({ rerender: true, immediate: true });
+                } else {
+                  ctx.rerenderOnly?.();
+                }
+              }
             });
             btn.replaceWith(inp);
             inp.focus();
@@ -2217,10 +2328,10 @@ export function renderDatabaseBlock(block, ctx) {
           inp.className = "db-cell-input";
           inp.value = String(rawVal ?? "");
           inp.setAttribute("aria-label", col.name);
-          inp.addEventListener("change", () => {
-            ctx.pushUndo?.();
-            row.values[col.id] = inp.value;
-            commit({ rerender: true });
+          bindLiveTextInput(inp, {
+            getVal: () => row.values[col.id] ?? "",
+            setVal: (v) => { row.values[col.id] = v; },
+            rerenderOnCommit: true,
           });
           td.appendChild(inp);
         }
@@ -2789,10 +2900,11 @@ export function renderDatabaseBlock(block, ctx) {
     gTitleIn.className = "db-gallery-title-input";
     gTitleIn.value = data.views.galleryTitle || `${data.title} Gallery`;
     gTitleIn.setAttribute("aria-label", "Galeri başlığı");
-    gTitleIn.addEventListener("change", () => {
-      ctx.pushUndo?.();
-      data.views.galleryTitle = gTitleIn.value.trim() || "Galeri";
-      commit({ rerender: false });
+    bindLiveTextInput(gTitleIn, {
+      getVal: () => data.views.galleryTitle || "",
+      setVal: (v) => { data.views.galleryTitle = v; },
+      formatCommit: (v) => v.trim() || "Galeri",
+      rerenderOnCommit: false,
     });
     gTitleWrap.appendChild(gTitleIn);
     gHead.appendChild(gTitleWrap);

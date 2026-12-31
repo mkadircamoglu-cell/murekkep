@@ -48,6 +48,7 @@ import {
   countEnabledFeatures,
   featureAttrName,
 } from "./public/modules/features.js";
+import { createAudioRecorder } from "./public/audio.js";
 
 const require = createRequire(import.meta.url);
 const {
@@ -769,5 +770,740 @@ test("flashcard-local: yerel kasa deposunda CRUD, Türkçe arama, tekrar ve dige
     assert.ok(fs.existsSync(path.join(tmpVault, ".murekkep", "cards.json")));
   } finally {
     fs.rmSync(tmpVault, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- public/editor.js + public/database.js Ctrl+Z geri alma
+
+test("editor: tablo ve veritabanı silme/düzenleme sonrası Ctrl+Z ve Ctrl+Y çalışır", async () => {
+  class MiniClassList {
+    constructor(el) { this._el = el; this._set = new Set(); }
+    _sync(str) {
+      this._set = new Set(String(str || "").split(/\s+/).filter(Boolean));
+    }
+    add(...names) { for (const n of names) if (n) this._set.add(n); }
+    remove(...names) { for (const n of names) this._set.delete(n); }
+    toggle(n, force) {
+      if (force === undefined) return this._set.has(n) ? (this._set.delete(n), false) : (this._set.add(n), true);
+      if (force) this._set.add(n); else this._set.delete(n);
+      return !!force;
+    }
+    contains(n) { return this._set.has(n); }
+    toString() { return [...this._set].join(" "); }
+  }
+
+  function matchSingleSelector(el, sel) {
+    if (!el || el.nodeType !== 1) return false;
+    const s = sel.trim();
+    if (!s) return false;
+    if (s === "[hidden]") return !!el.hidden;
+    const attrMatch = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+    if (attrMatch) {
+      const val = el.getAttribute(attrMatch[1]);
+      return attrMatch[2] === undefined ? val !== null : val === attrMatch[2];
+    }
+    if (s.startsWith("#")) return el.id === s.slice(1);
+    if (s.startsWith(".")) {
+      const classes = s.slice(1).split(".");
+      return classes.every((c) => el.classList.contains(c));
+    }
+    const attrParts = [...s.matchAll(/\[([a-zA-Z0-9_-]+)="([^"]*)"\]/g)];
+    if (attrParts.length) {
+      const base = s.replace(/\[[^\]]+\]/g, "");
+      if (base && !matchSingleSelector(el, base)) return false;
+      return attrParts.every(([, k, v]) => el.getAttribute(k) === v);
+    }
+    return el.tagName === s.toUpperCase();
+  }
+
+  function matchesSelector(el, selector) {
+    return String(selector || "").split(",").some((part) => matchSingleSelector(el, part));
+  }
+
+  class MiniNode {
+    constructor(tagName, ownerDocument, nodeType = 1) {
+      this.nodeType = nodeType;
+      this.tagName = String(tagName || "").toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.parentNode = null;
+      this.children = [];
+      this.attributes = new Map();
+      this.dataset = new Proxy({}, {
+        get: (_, prop) => this.attributes.get(`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`),
+        set: (_, prop, val) => {
+          this.attributes.set(`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`, String(val));
+          return true;
+        },
+      });
+      this.style = {};
+      this.classList = new MiniClassList(this);
+      this._listeners = new Map();
+      this._hidden = false;
+      this._text = "";
+      this.value = "";
+      this.id = "";
+      this.type = "";
+      this.title = "";
+      this.contentEditable = "inherit";
+    }
+    get className() { return this.classList.toString(); }
+    set className(v) { this.classList._sync(v); }
+    get hidden() { return this._hidden; }
+    set hidden(v) {
+      this._hidden = !!v;
+      if (this._hidden) this.attributes.set("hidden", "");
+      else this.attributes.delete("hidden");
+      if (this._hidden && this.ownerDocument && this.contains(this.ownerDocument.activeElement)) {
+        this.ownerDocument.activeElement = this.ownerDocument.body;
+      }
+    }
+    get isContentEditable() { return this.contentEditable === "true"; }
+    get textContent() {
+      if (this.nodeType === 3) return this._text;
+      if (!this.children.length) return this._text;
+      return this.children.map((c) => c.textContent).join("");
+    }
+    set textContent(v) {
+      const hadFocus = this.ownerDocument && this.contains(this.ownerDocument.activeElement) && this.ownerDocument.activeElement !== this;
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      this._text = String(v ?? "");
+      if (hadFocus) this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+      if (k === "id") this.id = String(v);
+      if (k === "hidden") this._hidden = true;
+    }
+    getAttribute(k) {
+      if (k === "id" && this.id) return this.id;
+      return this.attributes.has(k) ? this.attributes.get(k) : null;
+    }
+    removeAttribute(k) {
+      this.attributes.delete(k);
+      if (k === "hidden") this._hidden = false;
+    }
+    appendChild(child) {
+      if (!child) return child;
+      if (child.nodeType === 11) {
+        for (const c of [...child.children]) this.appendChild(c);
+        return child;
+      }
+      if (child.parentNode) {
+        const i = child.parentNode.children.indexOf(child);
+        if (i !== -1) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    prepend(child) {
+      if (child.parentNode) {
+        const i = child.parentNode.children.indexOf(child);
+        if (i !== -1) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = this;
+      this.children.unshift(child);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const hadFocus = this.ownerDocument && this.contains(this.ownerDocument.activeElement);
+      const i = this.parentNode.children.indexOf(this);
+      if (i !== -1) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+      if (hadFocus) this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+    replaceWith(next) {
+      if (!this.parentNode) return;
+      const hadFocus = this.ownerDocument && this.contains(this.ownerDocument.activeElement);
+      const p = this.parentNode;
+      const i = p.children.indexOf(this);
+      if (next.parentNode) next.remove();
+      next.parentNode = p;
+      if (i !== -1) p.children.splice(i, 1, next);
+      else p.children.push(next);
+      this.parentNode = null;
+      if (hadFocus) this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    matches(sel) { return matchesSelector(this, sel); }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        if (matchesSelector(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.nodeType === 1) {
+            if (matchesSelector(c, sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i !== -1) list.splice(i, 1);
+    }
+    dispatchEvent(ev) {
+      ev.target = ev.target || this;
+      let cur = this;
+      while (cur) {
+        const list = cur._listeners?.get(ev.type);
+        if (list) {
+          for (const fn of [...list]) {
+            fn.call(cur, ev);
+            if (ev._stopped) return !ev.defaultPrevented;
+          }
+        }
+        cur = cur.parentNode || (cur === this.ownerDocument?.documentElement ? this.ownerDocument : null);
+      }
+      return !ev.defaultPrevented;
+    }
+    focus() {
+      const prev = this.ownerDocument.activeElement;
+      this.ownerDocument.activeElement = this;
+      if (prev && prev !== this) prev.dispatchEvent(makeEvent("blur", prev));
+    }
+    blur() {
+      if (this.ownerDocument.activeElement === this) {
+        this.ownerDocument.activeElement = this.ownerDocument.body;
+      }
+      this.dispatchEvent(makeEvent("blur", this));
+    }
+    select() {}
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left: 10, top: 10, right: 110, bottom: 30, width: 100, height: 20 }; }
+    click() {
+      this.focus();
+      this.dispatchEvent(makeEvent("click", this));
+    }
+  }
+
+  function makeEvent(type, target, extra = {}) {
+    const ev = {
+      type,
+      target,
+      defaultPrevented: false,
+      _stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this._stopped = true; },
+      ...extra,
+    };
+    return ev;
+  }
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+
+  const docListeners = new Map();
+  const doc = {
+    nodeType: 9,
+    _listeners: docListeners,
+    documentElement: null,
+    head: null,
+    body: null,
+    activeElement: null,
+    createElement(tag) { return new MiniNode(tag, doc, 1); },
+    createElementNS(_, tag) { return new MiniNode(tag, doc, 1); },
+    createTextNode(txt) {
+      const n = new MiniNode("#text", doc, 3);
+      n._text = String(txt ?? "");
+      return n;
+    },
+    createDocumentFragment() { return new MiniNode("#fragment", doc, 11); },
+    contains(el) { return doc.documentElement.contains(el); },
+    getElementById(id) { return doc.documentElement.querySelector(`#${id}`); },
+    querySelectorAll(sel) { return doc.documentElement.querySelectorAll(sel); },
+    querySelector(sel) { return doc.documentElement.querySelector(sel); },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i !== -1) list.splice(i, 1);
+    },
+    dispatchEvent(ev) {
+      const list = docListeners.get(ev.type) || [];
+      for (const fn of [...list]) {
+        fn.call(doc, ev);
+        if (ev._stopped) break;
+      }
+      return !ev.defaultPrevented;
+    },
+  };
+  doc.documentElement = new MiniNode("html", doc, 1);
+  doc.head = new MiniNode("head", doc, 1);
+  doc.body = new MiniNode("body", doc, 1);
+  doc.documentElement.appendChild(doc.head);
+  doc.documentElement.appendChild(doc.body);
+  doc.activeElement = doc.body;
+
+  globalThis.document = doc;
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+    getSelection() { return { rangeCount: 0, removeAllRanges() {}, addRange() {} }; },
+  };
+  globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const { createEditor } = await import("./public/editor.js");
+
+    const editorSection = doc.createElement("section");
+    const container = doc.createElement("div");
+    const titleInput = doc.createElement("input");
+    titleInput.id = "title-input";
+    const modal = doc.createElement("div");
+    modal.setAttribute("aria-modal", "true");
+    modal.hidden = true;
+    editorSection.appendChild(titleInput);
+    editorSection.appendChild(container);
+    doc.body.appendChild(editorSection);
+    doc.body.appendChild(modal);
+
+    const ed = createEditor({
+      root: editorSection,
+      container,
+      callbacks: {
+        onChange() {},
+        getNotes: () => [],
+        getFeatures: () => ({}),
+      },
+    });
+
+    const pressCtrlZ = (target = doc.activeElement || doc.body, extra = {}) => {
+      const ev = makeEvent("keydown", target, { key: "z", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, ...extra });
+      if (target && target !== doc && typeof target.dispatchEvent === "function") target.dispatchEvent(ev);
+      else doc.dispatchEvent(ev);
+      return ev;
+    };
+    const pressCtrlY = (target = doc.activeElement || doc.body) => {
+      const ev = makeEvent("keydown", target, { key: "y", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false });
+      if (target && target !== doc && typeof target.dispatchEvent === "function") target.dispatchEvent(ev);
+      else doc.dispatchEvent(ev);
+      return ev;
+    };
+
+    // 1) Markdown tablosunda satır sil -> odak body'ye düşse bile Ctrl+Z satırı geri getirir, Ctrl+Y yineler
+    ed.setBlocks([
+      {
+        id: "tbl-1",
+        type: "table",
+        headers: ["Ürün", "Fiyat"],
+        aligns: ["", ""],
+        rows: [["Elma", "10"], ["Armut", "20"]],
+      },
+    ]);
+    const rmBtns = container.querySelectorAll(".md-table-row-del");
+    assert.equal(rmBtns.length, 2);
+    rmBtns[0].click();
+    assert.equal(ed.getBlocks()[0].rows.length, 1);
+    assert.equal(ed.getBlocks()[0].rows[0][0], "Armut");
+    assert.equal(doc.activeElement, doc.body, "yeniden çizim sonrası odak gövdeye düşer");
+
+    const ev1 = pressCtrlZ();
+    assert.equal(ev1.defaultPrevented, true);
+    assert.equal(ed.getBlocks()[0].rows.length, 2, "Ctrl+Z silinen tablo satırını geri getirmeli");
+    assert.equal(ed.getBlocks()[0].rows[0][0], "Elma");
+
+    const evRedo = pressCtrlY();
+    assert.equal(evRedo.defaultPrevented, true);
+    assert.equal(ed.getBlocks()[0].rows.length, 1, "Ctrl+Y silmeyi yinelemeli");
+
+    pressCtrlZ();
+    assert.equal(ed.getBlocks()[0].rows.length, 2, "ikinci Ctrl+Z de çalışmalı");
+
+    // 2) Markdown tablosunda son sütunu sil -> Ctrl+Z geri getirir
+    const delColBtn = container.querySelectorAll(".md-table-add-row").find((b) => b.textContent.includes("Son sütunu sil"));
+    assert.ok(delColBtn);
+    delColBtn.click();
+    assert.deepEqual(ed.getBlocks()[0].headers, ["Ürün"]);
+    assert.equal(doc.activeElement, doc.body);
+    pressCtrlZ();
+    assert.deepEqual(ed.getBlocks()[0].headers, ["Ürün", "Fiyat"]);
+    assert.equal(ed.getBlocks()[0].rows[0][1], "10");
+
+    // 3) Markdown tablo hücresinden metin sil + blur -> odak body'deyken Ctrl+Z geri getirir
+    const firstCell = container.querySelector('[data-trow="0"][data-tcol="0"]');
+    firstCell.click();
+    const cellInp = firstCell.querySelector(".md-table-input");
+    assert.ok(cellInp);
+    cellInp.value = "";
+    cellInp.dispatchEvent(makeEvent("input", cellInp));
+    cellInp.blur();
+    assert.equal(ed.getBlocks()[0].rows[0][0], "");
+    assert.equal(doc.activeElement, doc.body);
+    pressCtrlZ();
+    assert.equal(ed.getBlocks()[0].rows[0][0], "Elma");
+
+    // 4) Veritabanı tablosunda satır sil -> Ctrl+Z geri getirir
+    ed.setBlocks([
+      {
+        id: "db-1",
+        type: "database",
+        data: {
+          title: "İşlemler",
+          columns: [
+            { id: "title", name: "Parite", type: "title" },
+            { id: "note", name: "Not", type: "text" },
+            { id: "pnl", name: "PnL", type: "number" },
+          ],
+          rows: [
+            { id: "r1", values: { title: "BTCUSDT", note: "Long", pnl: 150 }, notes: "", images: [] },
+            { id: "r2", values: { title: "ETHUSDT", note: "Short", pnl: -50 }, notes: "", images: [] },
+          ],
+          views: { activeView: "table", table: true, gallery: false },
+        },
+      },
+    ]);
+    const dbRmBtns = container.querySelectorAll(".db-row-del");
+    assert.equal(dbRmBtns.length, 2);
+    dbRmBtns[0].click();
+    assert.equal(ed.getBlocks()[0].data.rows.length, 1);
+    assert.equal(doc.activeElement, doc.body);
+    pressCtrlZ();
+    assert.equal(ed.getBlocks()[0].data.rows.length, 2, "Ctrl+Z veritabanından silinen satırı geri getirmeli");
+    assert.equal(ed.getBlocks()[0].data.rows[0].values.title, "BTCUSDT");
+
+    // 5) Veritabanı metin hücresinde metin silip HÜCREDEN ÇIKMADAN Ctrl+Z basıldığında anında geri alınır
+    const titleCellInp = container.querySelector(".db-cell-title-input");
+    assert.ok(titleCellInp);
+    titleCellInp.focus();
+    titleCellInp.value = "";
+    titleCellInp.dispatchEvent(makeEvent("input", titleCellInp));
+    assert.equal(ed.getBlocks()[0].data.rows[0].values.title, "");
+    pressCtrlZ(titleCellInp);
+    assert.equal(ed.getBlocks()[0].data.rows[0].values.title, "BTCUSDT", "hücre odağındayken Ctrl+Z silinen metni geri getirmeli");
+
+    // 6) Veritabanı sayı hücresinde sayıyı silip HÜCREDEN ÇIKMADAN Ctrl+Z basıldığında anında geri alınır
+    const numBtn = container.querySelector(".db-num-cell");
+    assert.ok(numBtn);
+    numBtn.click();
+    const numInp = container.querySelector(".db-cell-num-input");
+    assert.ok(numInp);
+    numInp.value = "";
+    numInp.dispatchEvent(makeEvent("input", numInp));
+    assert.equal(ed.getBlocks()[0].data.rows[0].values.pnl, "");
+    pressCtrlZ(numInp);
+    assert.equal(ed.getBlocks()[0].data.rows[0].values.pnl, 150, "sayı hücresindeyken Ctrl+Z silinen değeri geri getirmeli");
+
+    // 7) Harici input (#title-input), açık modal veya gizli üst kapsayıcıda Ctrl+Z editörü tetiklemez
+    container.querySelectorAll(".db-row-del")[0].click();
+    assert.equal(ed.getBlocks()[0].data.rows.length, 1);
+
+    titleInput.focus();
+    const evExt = pressCtrlZ(titleInput);
+    assert.equal(evExt.defaultPrevented, false);
+    assert.equal(ed.getBlocks()[0].data.rows.length, 1, "başlık girdisindeyken editör undo tetiklenmemeli");
+
+    doc.activeElement = doc.body;
+    modal.hidden = false;
+    const evModal = pressCtrlZ(doc.body);
+    assert.equal(evModal.defaultPrevented, false);
+    assert.equal(ed.getBlocks()[0].data.rows.length, 1, "açık modal varken editör undo tetiklenmemeli");
+    modal.hidden = true;
+
+    editorSection.hidden = true;
+    const evHidden = pressCtrlZ(doc.body);
+    assert.equal(evHidden.defaultPrevented, false);
+    assert.equal(ed.getBlocks()[0].data.rows.length, 1, "editör bölümü gizliyken (Canvas vb.) undo tetiklenmemeli");
+    editorSection.hidden = false;
+
+    // Görünür ve modalsız duruma dönünce Ctrl+Z satırı geri getirir
+    pressCtrlZ(doc.body);
+    assert.equal(ed.getBlocks()[0].data.rows.length, 2);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCaf;
+  }
+});
+
+// ---------------------------------------------------------------- public/audio.js
+
+test("audio.js: bitirince otomatik kaydet, yanlışlıkla yeniden kayıtta iptal ile koru, bitirince değiştir", async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevNav = globalThis.navigator;
+  const prevMR = globalThis.MediaRecorder;
+  const prevCreateObj = URL.createObjectURL;
+  const prevRevokeObj = URL.revokeObjectURL;
+
+  function makeStubEl(tag = "div", id = "") {
+    const listeners = new Map();
+    const attrs = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      children: [],
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      appendChild: (c) => { node.children.push(c); return c; },
+      append: (...cs) => cs.forEach((c) => node.children.push(c)),
+      addEventListener: (t, fn) => {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      click: () => node.dispatchEvent({ type: "click", preventDefault() {} }),
+      pause() {},
+      load() {},
+      focus() {},
+      select() {},
+      querySelector: (sel) => (sel.startsWith("#") ? byId.get(sel.slice(1)) || null : null),
+    };
+    if (id) byId.set(id, node);
+    return node;
+  }
+
+  const byId = new Map();
+  const panelEl = makeStubEl("aside", "audio-panel");
+  panelEl.hidden = true;
+  const triggerBtn = makeStubEl("button", "audio-btn");
+  for (const [tag, id] of [
+    ["button", "audio-panel-close"],
+    ["button", "audio-tab-record"],
+    ["button", "audio-tab-library"],
+    ["div", "audio-pane-record"],
+    ["div", "audio-pane-library"],
+    ["span", "audio-folder-label"],
+    ["input", "audio-name-input"],
+    ["span", "audio-ext-badge"],
+    ["span", "audio-status-dot"],
+    ["span", "audio-status-text"],
+    ["span", "audio-timer"],
+    ["div", "audio-viz"],
+    ["p", "audio-replace-hint"],
+    ["p", "audio-error-box"],
+    ["div", "audio-controls-idle"],
+    ["div", "audio-controls-active"],
+    ["div", "audio-controls-review"],
+    ["button", "audio-start-btn"],
+    ["button", "audio-pause-btn"],
+    ["button", "audio-stop-btn"],
+    ["button", "audio-cancel-btn"],
+    ["audio", "audio-preview-player"],
+    ["button", "audio-save-insert-btn"],
+    ["button", "audio-save-only-btn"],
+    ["button", "audio-new-btn"],
+    ["button", "audio-retry-btn"],
+    ["input", "audio-library-search"],
+    ["div", "audio-library-list"],
+    ["button", "audio-library-refresh"],
+  ]) {
+    makeStubEl(tag, id);
+  }
+
+  const winListeners = new Map();
+  const fakeDoc = {
+    body: makeStubEl("body"),
+    createElement: (tag) => makeStubEl(tag),
+    createElementNS: (_ns, tag) => makeStubEl(tag),
+  };
+  const fakeWin = {
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+
+  let createdRecorders = [];
+  class FakeMediaRecorder {
+    static isTypeSupported(mime) { return mime === "audio/webm;codecs=opus"; }
+    constructor(_stream, opts) {
+      this.mimeType = opts?.mimeType || "audio/webm";
+      this.state = "inactive";
+      this._listeners = new Map();
+      createdRecorders.push(this);
+    }
+    addEventListener(t, fn) {
+      if (!this._listeners.has(t)) this._listeners.set(t, []);
+      this._listeners.get(t).push(fn);
+    }
+    _emit(t, ev = {}) {
+      for (const fn of this._listeners.get(t) || []) fn(ev);
+    }
+    start() { this.state = "recording"; }
+    pause() { this.state = "paused"; }
+    resume() { this.state = "recording"; }
+    stop() {
+      if (this.state === "inactive") return;
+      this.state = "inactive";
+      const rec = this;
+      queueMicrotask(() => {
+        rec._emit("dataavailable", { data: new Blob(["ses-verisi"], { type: "audio/webm" }) });
+        rec._emit("stop");
+      });
+    }
+  }
+
+  let blobCounter = 0;
+  const revokedUrls = [];
+  const savedCalls = [];
+  const deletedPaths = [];
+  const insertedAudios = [];
+  const toasts = [];
+  let confirmCalls = 0;
+
+  globalThis.document = fakeDoc;
+  globalThis.window = fakeWin;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      },
+    },
+  });
+  globalThis.MediaRecorder = FakeMediaRecorder;
+  URL.createObjectURL = () => `blob:test-${++blobCounter}`;
+  URL.revokeObjectURL = (u) => { revokedUrls.push(u); };
+
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
+  try {
+    const rec = createAudioRecorder({
+      panelEl,
+      triggerBtn,
+      getContext: () => ({ notePath: "Gunluk/Not.md", folder: "Gunluk", noteBase: "Not" }),
+      async onSaveAudio(payload) {
+        savedCalls.push(payload);
+        const name = payload.fileName;
+        const path = payload.folder ? `${payload.folder}/${name}` : name;
+        return {
+          ok: true,
+          audio: {
+            name,
+            path,
+            folder: payload.folder,
+            ...(payload.replacePath ? { replacedPath: payload.replacePath, replacedTrashPath: `.trash/old-${name}` } : {}),
+          },
+        };
+      },
+      async onDeleteAudio(p) {
+        deletedPaths.push(p);
+        return { ok: true, trashed: true };
+      },
+      async onConfirm() {
+        confirmCalls += 1;
+        return true;
+      },
+      onInsertAudio(audio) { insertedAudios.push(audio); },
+      onToast(msg, kind) { toasts.push({ msg, kind }); },
+    });
+
+    rec.open();
+
+    // 1) Kaydı başlat ve bitir -> otomatik kaydetmeli
+    byId.get("audio-start-btn").click();
+    await flush();
+    assert.equal(panelEl.dataset.mode, "recording");
+
+    byId.get("audio-stop-btn").click();
+    await flush();
+    assert.equal(panelEl.dataset.mode, "review");
+    assert.equal(savedCalls.length, 1, "Kaydı bitirince otomatik kaydedilmeli");
+    assert.equal(savedCalls[0].fileName, "Not-ses.webm");
+    assert.equal(savedCalls[0].replacePath, undefined);
+    assert.match(byId.get("audio-status-text").textContent, /Kaydedildi · Not-ses\.webm/);
+    assert.equal(byId.get("audio-save-insert-btn").hidden, false);
+    assert.equal(byId.get("audio-save-only-btn").hidden, true);
+
+    // 2) Yanlışlıkla "Yeniden Kaydet"e bas -> eski kayıt SİLİNMEMELİ, yeni kayıt başlamalı
+    byId.get("audio-retry-btn").click();
+    await flush();
+    assert.equal(panelEl.dataset.mode, "recording");
+    assert.equal(deletedPaths.length, 0, "Yeniden Kaydet tıklanınca eski kayıt hemen silinmemeli");
+    assert.equal(byId.get("audio-replace-hint").hidden, false);
+    assert.match(byId.get("audio-replace-hint").textContent, /Not-ses\.webm/);
+
+    // 3) Hemen (<3sn) "İptal"e bas -> onaysız anında iptal edip eski kayda dönmeli, eski kayıt korunmalı
+    byId.get("audio-cancel-btn").click();
+    await flush();
+    assert.equal(confirmCalls, 0, "Yanlışlıkla tıklamada 3sn altı iptal onay istemeden geri dönmeli");
+    assert.equal(panelEl.dataset.mode, "review");
+    assert.equal(savedCalls.length, 1, "İptal edilen yeniden kayıt kaydedilmemeli");
+    assert.equal(deletedPaths.length, 0, "İptal edilince eski kayıt silinmemeli");
+    assert.match(byId.get("audio-status-text").textContent, /Kaydedildi · Not-ses\.webm/);
+    assert.equal(byId.get("audio-replace-hint").hidden, true);
+
+    // 4) Gerçekten yeniden kaydet ve "Kaydı Bitir"e bas -> replacePath ile eskiyi değiştirerek kaydetmeli
+    byId.get("audio-retry-btn").click();
+    await flush();
+    assert.equal(panelEl.dataset.mode, "recording");
+    byId.get("audio-stop-btn").click();
+    await flush();
+    assert.equal(panelEl.dataset.mode, "review");
+    assert.equal(savedCalls.length, 2, "Yeni kayıt otomatik kaydedilmeli");
+    assert.equal(savedCalls[1].replacePath, "Gunluk/Not-ses.webm", "Bitirince önceki kayıt replacePath ile çöpe taşınmalı");
+    assert.equal(deletedPaths.length, 0, "Sunucu atomik değiştirdiği için ayrıca DELETE gerekmemeli");
+    assert.ok(toasts.some((t) => /çöp kutusuna taşındı/.test(t.msg)), "Çöp kutusuna taşındığı bildirilmeli");
+
+    // 5) "Nota Ekle" butonu kaydedilen sesi nota eklemeli
+    byId.get("audio-save-insert-btn").click();
+    assert.equal(insertedAudios.length, 1);
+    assert.equal(insertedAudios[0].embedTarget, "Not-ses.webm");
+
+    // 6) "Yeni Kayıt" eskiyi silmeden idle durumuna dönmeli
+    byId.get("audio-new-btn").click();
+    assert.equal(panelEl.dataset.mode, "idle");
+    assert.equal(deletedPaths.length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+    globalThis.MediaRecorder = prevMR;
+    URL.createObjectURL = prevCreateObj;
+    URL.revokeObjectURL = prevRevokeObj;
   }
 });

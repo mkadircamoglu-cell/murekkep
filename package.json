@@ -9,9 +9,10 @@
     "test:api": "node test-api.mjs",
     "test:markdown": "node --test public/markdown.test.mjs",
     "test:modules": "node --test test-modules.mjs",
-    "archive": "node scripts/archive.mjs save",
-    "archive:info": "node scripts/archive.mjs info",
-    "archive:restore": "node scripts/archive.mjs restore"
+    "backup": "node scripts/backup.mjs all",
+    "backup:vault": "node scripts/backup.mjs vault",
+    "backup:code": "node scripts/backup.mjs code",
+    "backup:status": "node scripts/backup.mjs status"
   },
   "engines": {
     "node": ">=18"
